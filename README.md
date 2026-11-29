@@ -19,6 +19,22 @@ A high-performance relay server that does two things:
 
 [DERP](https://tailscale.com/blog/how-tailscale-works/) is the relay protocol Tailscale clients fall back to when direct WireGuard fails. WireGuard-relay mode covers the same problem at a different layer — for people running plain `wg-quick` on both ends.
 
+## Quick start
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/hyper-derp/Hyper-DERP/v0.3.x/dist/docker/docker-compose.yaml
+curl -fsSLO https://raw.githubusercontent.com/hyper-derp/Hyper-DERP/v0.3.x/dist/docker/seccomp.json
+docker compose up -d
+docker compose logs | grep "initial password"
+# open http://127.0.0.1:8080/ (through `ssh -L 8080:127.0.0.1:8080 your-server`)
+```
+
+Everything else happens in the browser: connect a tailnet, or add and link WireGuard devices and copy their ready-made configs. **[Getting started guide →](docs/getting_started.md)**
+
+<p align="center">
+  <img src="graphics/web-ui-wireguard.png" alt="Hyper-DERP web UI: WireGuard peers and links" width="760" />
+</p>
+
 ## Performance
 
 **2–10× throughput, 40 % lower tail latency, half the hardware.** 4,903 benchmark runs on GCP c4-highcpu VMs against Go derper v1.96.4.
@@ -50,6 +66,12 @@ hyper-derp> wg link add alice bob
 ```
 
 Clients run vanilla `wg-quick` with `Endpoint = <relay>:51820`. The relay never decrypts traffic — it just rewrites the destination based on which peer the source 4-tuple matches.
+
+The same setup is three clicks in the web UI, which also generates each device's complete WireGuard config:
+
+<p align="center">
+  <img src="graphics/web-ui-wg-config.png" alt="Generated WireGuard client config in the web UI" width="560" />
+</p>
 
 <p align="center">
   <img src="graphics/wg-relay-cli.png" alt="hdcli setting up a wireguard relay" width="640" />
@@ -88,19 +110,22 @@ operator REPL. The deb drops:
 ```sh
 sudoedit /etc/hyper-derp/hyper-derp.yaml     # tweak the example
 sudo systemctl start hyper-derp              # start the daemon
-journalctl -u hyper-derp -f                  # tail the logs
-hdcli                                        # drop into the operator REPL
+journalctl -u hyper-derp | grep "initial password"
+# web UI: http://127.0.0.1:8080/ on the server (SSH-tunnel it)
+hdcli                                        # or the operator REPL
 ```
 
 ### Docker
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/hyper-derp/Hyper-DERP/v0.2.x/dist/docker/seccomp.json
+curl -fsSLO https://raw.githubusercontent.com/hyper-derp/Hyper-DERP/v0.3.x/dist/docker/seccomp.json
 docker run -d --name hyper-derp --restart unless-stopped \
   --security-opt seccomp=./seccomp.json \
-  -p 3340:3340 -p 127.0.0.1:9100:9100 \
+  -p 3340:3340 -p 127.0.0.1:8080:8080 \
+  -v hyper-derp-state:/var/lib/hyper-derp \
   ghcr.io/hyper-derp/hyper-derp:latest
-docker exec -it hyper-derp hdcli
+docker logs hyper-derp 2>&1 | grep "initial password"   # web UI login
+docker exec -it hyper-derp hdcli                         # or the CLI
 ```
 
 Also on Docker Hub as `kruskowski/hyper-derp`. `seccomp.json` is Docker's default profile plus the io_uring syscalls, which the stock profile blocks. TLS, wireguard mode and XDP are covered in [docs/packaging.md](docs/packaging.md).
