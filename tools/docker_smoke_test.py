@@ -10,12 +10,15 @@ what an operator would notice first:
      `hdcli show status`, relays traffic with zero loss, and stops
      cleanly on `docker stop`.
   3. `mode: wireguard` starts and answers `hdcli wg show`.
+  4. The web UI logs in (env password in DERP mode, the generated
+     password from the log in wireguard mode) and serves status.
 
 Usage:
   tools/docker_smoke_test.py IMAGE [--seccomp dist/docker/seccomp.json]
 """
 
 import argparse
+import http.cookiejar
 import json
 import pathlib
 import re
@@ -29,12 +32,18 @@ import urllib.request
 REPO = pathlib.Path(__file__).resolve().parent.parent
 DEFAULT_SECCOMP = REPO / 'dist' / 'docker' / 'seccomp.json'
 _ANSI = re.compile(r'\x1b\[[0-9;]*m')
+_GENERATED_PW = re.compile(r'web ui: initial password: (\S+)')
+_WEB_PASSWORD = 'smoke-test-password'
+
 _WG_CONFIG = """\
 mode: wireguard
 wg_relay:
   port: 51820
   roster_path: /var/lib/hyper-derp/wg-roster
 log_level: info
+web_ui:
+  bind: 0.0.0.0
+  password_file: /var/lib/hyper-derp/web-ui.passwd
 einheit:
   ctl_endpoint: ipc:///tmp/einheit/hd-relay.ctl
   pub_endpoint: ipc:///tmp/einheit/hd-relay.pub
@@ -142,6 +151,37 @@ class Container:
     return int(p.stdout.split()[0].rsplit(':', 1)[1])
 
 
+def generated_password(logs):
+  """The web UI password a first start logged, or None."""
+  m = _GENERATED_PW.search(logs)
+  return m.group(1) if m else None
+
+
+def web_status(base, password, opener=None):
+  """Logs into the web UI at `base` and returns /api/status.
+
+  Raises:
+    SmokeError: if login or the status call fails.
+  """
+  if opener is None:
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+  req = urllib.request.Request(
+      base + '/api/login', method='POST',
+      data=json.dumps({'password': password}).encode(),
+      headers={'Content-Type': 'application/json'})
+  try:
+    with opener.open(req, timeout=10) as resp:
+      login = json.load(resp)
+    with opener.open(base + '/api/status', timeout=10) as resp:
+      status = json.load(resp)
+  except (urllib.error.URLError, OSError, ValueError) as e:
+    raise SmokeError(f'web UI at {base}: {e}') from e
+  if not login.get('csrf'):
+    raise SmokeError(f'web UI login returned no CSRF token: {login}')
+  return status
+
+
 def http_ok(url):
   """Returns the body if url answers 200, else None."""
   try:
@@ -170,7 +210,9 @@ def test_default_seccomp_fails_fast(image):
 def test_derp_mode(image, seccomp):
   """Health, CLI, data path and clean stop in the default config."""
   args = ['--security-opt', f'seccomp={seccomp}',
-          '-p', '127.0.0.1::3340', '-p', '127.0.0.1::9100']
+          '-e', f'HD_WEB_UI_PASSWORD={_WEB_PASSWORD}',
+          '-p', '127.0.0.1::3340', '-p', '127.0.0.1::9100',
+          '-p', '127.0.0.1::8080']
   with Container(image, 'hd-smoke-derp', args) as c:
     metrics = c.host_port(9100)
     body = wait_for(lambda: http_ok(f'http://127.0.0.1:{metrics}/health'),
@@ -181,6 +223,11 @@ def test_derp_mode(image, seccomp):
     status = parse_table(c.exec('hdcli', 'show', 'status').stdout)
     if status.get('status') != 'ok':
       raise SmokeError(f'hdcli show status: {status}')
+
+    web = web_status(f'http://127.0.0.1:{c.host_port(8080)}',
+                     _WEB_PASSWORD)
+    if web.get('mode') != 'derp':
+      raise SmokeError(f'web UI status: {web}')
 
     derp = c.host_port(3340)
     scale = run(['docker', 'run', '--rm', '--network', 'host',
@@ -207,6 +254,7 @@ def test_wireguard_mode(image, seccomp):
     cfg.write_text(_WG_CONFIG)
     cfg.chmod(0o644)
     args = ['--security-opt', f'seccomp={seccomp}',
+            '-p', '127.0.0.1::8080',
             '-v', f'{cfg}:/etc/hyper-derp/hyper-derp.yaml:ro']
     with Container(image, 'hd-smoke-wg', args) as c:
       if not wait_for(lambda: 'wg-relay listening' in c.logs(),
@@ -215,6 +263,14 @@ def test_wireguard_mode(image, seccomp):
       show = parse_table(c.exec('hdcli', 'wg', 'show').stdout)
       if show.get('port') != '51820':
         raise SmokeError(f'hdcli wg show: {show}')
+      password = generated_password(c.logs())
+      if not password:
+        raise SmokeError('no generated web UI password in logs:\n' +
+                         c.logs())
+      web = web_status(f'http://127.0.0.1:{c.host_port(8080)}',
+                       password)
+      if web.get('mode') != 'wireguard':
+        raise SmokeError(f'web UI status: {web}')
 
 
 def main(argv=None):

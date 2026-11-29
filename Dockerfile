@@ -62,8 +62,9 @@ USER hyperderp
 WORKDIR /var/lib/hyper-derp
 VOLUME ["/var/lib/hyper-derp"]
 
-# 3340/tcp DERP, 51820/udp wireguard relay, 9100/tcp metrics.
-EXPOSE 3340/tcp 51820/udp 9100/tcp
+# 3340/tcp DERP, 51820/udp wireguard relay, 8080/tcp web UI,
+# 9100/tcp metrics.
+EXPOSE 3340/tcp 51820/udp 8080/tcp 9100/tcp
 
 STOPSIGNAL SIGTERM
 ENTRYPOINT ["/usr/bin/hyper-derp"]

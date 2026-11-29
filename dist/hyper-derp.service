@@ -23,6 +23,10 @@ BindPaths=/tmp/einheit
 # security boundary.
 UMask=000
 
+# Writable /var/lib/hyper-derp for the web UI password hash and
+# the WG roster ($STATE_DIRECTORY).
+StateDirectory=hyper-derp
+
 # Hardening
 DynamicUser=yes
 ProtectSystem=strict
