@@ -9,6 +9,7 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <print>
 #include <string>
 #include <string_view>
@@ -18,6 +19,7 @@
 #include "hyper_derp/ctl_channel.h"
 #include "hyper_derp/einheit_channel.h"
 #include "hyper_derp/server.h"
+#include "hyper_derp/web_ui_backend.h"
 #include "hyper_derp/wg_relay.h"
 
 static std::atomic<int> g_stop_flag{0};
@@ -78,6 +80,16 @@ static void PrintUsage(const char* prog) {
       "                        log; for diagnostics only — "
       "do not enable in\n"
       "                        production.\n"
+      "  --metrics-admin-remote Allow state-changing /api/v1 "
+      "calls on the\n"
+      "                        metrics port from non-loopback "
+      "addresses\n"
+      "                        (unauthenticated; trusted networks "
+      "only)\n"
+      "  --web-ui-port <port>  Web UI port (default: 8080, "
+      "0 disables)\n"
+      "  --web-ui-bind <addr>  Web UI listen address "
+      "(default: 127.0.0.1)\n"
       "  --help                Show this help\n"
       "  --version             Show version",
       prog);
@@ -131,6 +143,9 @@ int main(int argc, char* argv[]) {
   int sockbuf_size = -1;
   int max_accept_rate = -1;
   int metrics_port = -1;
+  int web_ui_port = -1;
+  bool metrics_admin_remote = false;
+  const char* web_ui_bind = nullptr;
   const char* tls_cert = nullptr;
   const char* tls_key = nullptr;
   const char* pin_spec = nullptr;
@@ -201,6 +216,15 @@ int main(int argc, char* argv[]) {
                      "error: invalid --metrics-port");
         return EXIT_FAILURE;
       }
+    } else if (arg == "--metrics-admin-remote"sv) {
+      metrics_admin_remote = true;
+    } else if (arg == "--web-ui-port"sv && i + 1 < argc) {
+      if (!ParseInt(argv[++i], &web_ui_port, 0, 65535)) {
+        std::println(stderr, "error: invalid --web-ui-port");
+        return EXIT_FAILURE;
+      }
+    } else if (arg == "--web-ui-bind"sv && i + 1 < argc) {
+      web_ui_bind = argv[++i];
     } else if (arg == "--tls-cert"sv && i + 1 < argc) {
       tls_cert = argv[++i];
     } else if (arg == "--tls-key"sv && i + 1 < argc) {
@@ -305,6 +329,13 @@ int main(int argc, char* argv[]) {
   if (metrics_port >= 0)
     config.metrics.port =
         static_cast<uint16_t>(metrics_port);
+  if (metrics_admin_remote) config.metrics.admin_api_remote = true;
+  if (web_ui_port == 0) {
+    config.web_ui.enabled = false;
+  } else if (web_ui_port > 0) {
+    config.web_ui.port = static_cast<uint16_t>(web_ui_port);
+  }
+  if (web_ui_bind) config.web_ui.bind = web_ui_bind;
   if (tls_cert) {
     config.tls_cert = tls_cert;
     config.tls_key = tls_key;
@@ -393,19 +424,22 @@ int main(int argc, char* argv[]) {
     spdlog::info(
         "hyper-derp starting in wireguard relay mode on "
         "UDP :{}", config.wg.port);
-    hyper_derp::Server server;
-    server.config = config;
-    server.wg_relay = hyper_derp::WgRelayStart(config.wg);
-    if (!server.wg_relay) {
+    // Server embeds the HD peer registry and data-plane context
+    // (megabytes); keep it off the 8 MiB main-thread stack.
+    auto server = std::make_unique<hyper_derp::Server>();
+    hyper_derp::Server* server_ptr = server.get();
+    server->config = config;
+    server->wg_relay = hyper_derp::WgRelayStart(config.wg);
+    if (!server->wg_relay) {
       spdlog::error("wg relay start failed");
       return EXIT_FAILURE;
     }
     if (!config.einheit_ctl_endpoint.empty()) {
-      server.einheit_channel =
+      server->einheit_channel =
           hyper_derp::EinheitChannelStart(
               config.einheit_ctl_endpoint,
-              config.einheit_pub_endpoint, &server);
-      if (server.einheit_channel) {
+              config.einheit_pub_endpoint, server_ptr);
+      if (server->einheit_channel) {
         spdlog::info(
             "einheit channel ready on {} (pub: {})",
             config.einheit_ctl_endpoint,
@@ -414,16 +448,19 @@ int main(int argc, char* argv[]) {
                 : config.einheit_pub_endpoint);
       }
     }
+    auto web_ui = hyper_derp::WebUiLaunch(server_ptr, config.web_ui,
+                                          HD_VERSION);
     while (g_stop_flag.load(std::memory_order_acquire) ==
            0) {
       ::pause();
     }
-    if (server.einheit_channel) {
-      hyper_derp::EinheitChannelStop(server.einheit_channel);
-      server.einheit_channel = nullptr;
+    web_ui.reset();
+    if (server->einheit_channel) {
+      hyper_derp::EinheitChannelStop(server->einheit_channel);
+      server->einheit_channel = nullptr;
     }
-    hyper_derp::WgRelayStop(server.wg_relay);
-    server.wg_relay = nullptr;
+    hyper_derp::WgRelayStop(server->wg_relay);
+    server->wg_relay = nullptr;
     spdlog::info("hyper-derp exiting");
     return EXIT_SUCCESS;
   }
@@ -431,8 +468,9 @@ int main(int argc, char* argv[]) {
   spdlog::info("hyper-derp starting on port {}",
                config.port);
 
-  hyper_derp::Server server;
-  auto init = hyper_derp::ServerInit(&server, &config);
+  auto server = std::make_unique<hyper_derp::Server>();
+  hyper_derp::Server* server_ptr = server.get();
+  auto init = hyper_derp::ServerInit(server_ptr, &config);
   if (!init) {
     spdlog::error("init failed: {} ({})",
                   init.error().message,
@@ -444,14 +482,20 @@ int main(int argc, char* argv[]) {
   // Start ZMQ control channel.
   auto* ctl = hyper_derp::CtlChannelStart(
       "ipc:///tmp/hyper-derp.sock",
-      &server.data_plane,
+      &server->data_plane,
       config.hd_relay_key.empty()
-          ? nullptr : &server.hd_peers);
+          ? nullptr : &server->hd_peers);
 
-  auto run = hyper_derp::ServerRun(&server, &g_stop_flag);
+  auto web_ui = hyper_derp::WebUiLaunch(server_ptr, config.web_ui,
+                                        HD_VERSION);
+
+  auto run = hyper_derp::ServerRun(server_ptr, &g_stop_flag);
+
+  // Stop the UI before the data plane it reads is torn down.
+  web_ui.reset();
 
   hyper_derp::CtlChannelStop(ctl);
-  hyper_derp::ServerDestroy(&server);
+  hyper_derp::ServerDestroy(server_ptr);
   spdlog::info("hyper-derp exiting");
   return run.has_value() ? EXIT_SUCCESS : EXIT_FAILURE;
 }
