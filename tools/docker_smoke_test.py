@@ -263,7 +263,11 @@ def test_wireguard_mode(image, seccomp):
       show = parse_table(c.exec('hdcli', 'wg', 'show').stdout)
       if show.get('port') != '51820':
         raise SmokeError(f'hdcli wg show: {show}')
-      password = generated_password(c.logs())
+      # The UI starts after the relay is listening (password
+      # hashing takes a moment), so wait for its log line rather
+      # than reading the logs once.
+      password = wait_for(lambda: generated_password(c.logs()),
+                          timeout=20)
       if not password:
         raise SmokeError('no generated web UI password in logs:\n' +
                          c.logs())
