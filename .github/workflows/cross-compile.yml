@@ -11,7 +11,9 @@ concurrency:
 jobs:
   cross-compile-arm64:
     name: Build (aarch64)
-    runs-on: ubuntu-latest
+    # Pinned: the arm64 apt sources below are noble's, and must
+    # match the host release (ubuntu-latest is 26.04 now).
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 

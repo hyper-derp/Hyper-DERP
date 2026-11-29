@@ -3,6 +3,15 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  # Re-run a release for an existing tag with the current
+  # workflow, e.g. after fixing a runner-side breakage, without
+  # moving the (already public) tag. Sources are still built
+  # from the tag.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag, e.g. v0.2.2"
+        required: true
 
 permissions:
   contents: write
@@ -13,6 +22,7 @@ permissions:
 
 env:
   IMAGE: ghcr.io/hyper-derp/hyper-derp
+  TAG: ${{ inputs.tag || github.ref_name }}
 
 concurrency:
   group: release
@@ -25,10 +35,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ env.TAG }}
           fetch-depth: 0
       - name: Check tag is on a release branch
         run: |
-          branches=$(git branch -r --contains "$GITHUB_SHA" \
+          if ! sha=$(git rev-parse -q --verify "refs/tags/$TAG^{commit}"); then
+            echo "::error::$TAG is not a tag"
+            exit 1
+          fi
+          branches=$(git branch -r --contains "$sha" \
             | grep -E 'origin/v[0-9]+\.[0-9]+\.x$' || true)
           if [ -z "$branches" ]; then
             echo "::error::Tag must be on a release branch (v*.x)"
@@ -43,12 +58,18 @@ jobs:
   # build + ctest from a cold runner cache costs ~4 min for no
   # additional safety.
 
+  # .deb builds are pinned to 24.04 rather than ubuntu-latest:
+  # the binaries link against the build host's glibc, and 24.04's
+  # (2.39) is older than Debian 13's (2.41), so the packages
+  # install on both. ubuntu-latest moved to 26.04 in late 2026.
   build-amd64:
     name: Build (amd64)
     needs: [verify-branch]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
 
       - name: Install dependencies
         run: |
@@ -84,67 +105,53 @@ jobs:
           name: deb-amd64
           path: build/hyper-derp_*.deb
 
+  # Native arm64 runner, like the image. The old cross-compile
+  # added hardcoded noble arm64 sources to an ubuntu-latest host,
+  # which broke v0.2.2 once ubuntu-latest became 26.04 (amd64 and
+  # arm64 -dev packages at different versions). cross-compile.yml
+  # still exercises the toolchain file.
   build-arm64:
     name: Build (arm64)
     needs: [verify-branch]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
 
-      - name: Install cross-compile toolchain
+      - name: Install dependencies
         run: |
-          sudo dpkg --add-architecture arm64
-          sudo sed -i '/^Types:/a Architectures: amd64' \
-            /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null || true
-          sudo sed -i '/^\s*deb \[/!s/^deb /deb [arch=amd64] /' \
-            /etc/apt/sources.list.d/*.list 2>/dev/null || true
-          sudo sed -i '/^\s*deb \[/!s/^deb /deb [arch=amd64] /' \
-            /etc/apt/sources.list 2>/dev/null || true
-          echo "deb [arch=arm64] http://ports.ubuntu.com/ noble main universe" \
-            | sudo tee /etc/apt/sources.list.d/arm64.list
-          echo "deb [arch=arm64] http://ports.ubuntu.com/ noble-updates main universe" \
-            | sudo tee -a /etc/apt/sources.list.d/arm64.list
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
+            gcc-14 g++-14 \
             cmake ninja-build \
-            gcc-14-aarch64-linux-gnu \
-            g++-14-aarch64-linux-gnu \
-            liburing-dev:arm64 \
-            libsodium-dev:arm64 \
-            libssl-dev:arm64 \
-            libbpf-dev:arm64 libmnl-dev:arm64 \
-            libzmq3-dev:arm64 cppzmq-dev \
-            libcli11-dev \
-            libasio-dev
+            liburing-dev libsodium-dev \
+            libgtest-dev libgmock-dev libcli11-dev \
+            libssl-dev libasio-dev libboost-dev \
+            libbpf-dev libmnl-dev libzmq3-dev cppzmq-dev
+      - name: Set GCC 14
+        run: |
+          sudo update-alternatives \
+            --install /usr/bin/gcc gcc /usr/bin/gcc-14 100 \
+            --slave /usr/bin/g++ g++ /usr/bin/g++-14
 
       - name: Configure
-        env:
-          PKG_CONFIG_LIBDIR: /usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig
-          PKG_CONFIG_PATH: ""
-          PKG_CONFIG_SYSROOT_DIR: /
         run: >
-          cmake
-          -DCMAKE_TOOLCHAIN_FILE=cmake/aarch64-toolchain.cmake
-          -DCMAKE_BUILD_TYPE=Release
-          -DBUILD_TESTING=OFF
-          -G Ninja
-          -B build-arm64
+          cmake --preset default
+          -DCMAKE_C_COMPILER=gcc-14
+          -DCMAKE_CXX_COMPILER=g++-14
 
       - name: Build
-        env:
-          PKG_CONFIG_LIBDIR: /usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig
-        run: cmake --build build-arm64 -j$(nproc)
+        run: cmake --build build -j$(nproc)
 
       - name: Package
-        env:
-          PKG_CONFIG_LIBDIR: /usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig
-        run: cmake --build build-arm64 --target package
+        run: cmake --build build --target package
 
       - name: Upload .deb
         uses: actions/upload-artifact@v4
         with:
           name: deb-arm64
-          path: build-arm64/hyper-derp_*.deb
+          path: build/hyper-derp_*.deb
 
   # Container image. Each arch builds natively (no QEMU: a C++23
   # build under emulation takes the better part of an hour), pushes
@@ -164,6 +171,8 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
 
       - uses: docker/setup-buildx-action@v3
 
@@ -181,7 +190,7 @@ jobs:
         with:
           context: .
           platforms: linux/${{ matrix.arch }}
-          build-args: VERSION=${{ github.ref_name }}
+          build-args: VERSION=${{ env.TAG }}
           tags: hyper-derp:smoke
           load: true
           cache-from: type=gha,scope=image-${{ matrix.arch }}
@@ -196,7 +205,7 @@ jobs:
         with:
           context: .
           platforms: linux/${{ matrix.arch }}
-          build-args: VERSION=${{ github.ref_name }}
+          build-args: VERSION=${{ env.TAG }}
           labels: org.opencontainers.image.revision=${{ github.sha }}
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=image-${{ matrix.arch }}
@@ -244,8 +253,8 @@ jobs:
         with:
           images: ${{ env.IMAGE }}
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{version}},value=${{ env.TAG }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ env.TAG }}
 
       - name: Create manifest list and push
         working-directory: /tmp/digests
@@ -268,6 +277,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ env.TAG }}
           # Need the working tree so we can read
           # dist/release-notes/<tag>.md.
           fetch-depth: 1
@@ -280,13 +290,13 @@ jobs:
 
       - name: Create GitHub release
         run: |
-          notes_file="dist/release-notes/${GITHUB_REF_NAME}.md"
+          notes_file="dist/release-notes/${TAG}.md"
           # Release title becomes the discussion title; prefix
           # with the project name so the Discussions tab reads
           # "Hyper-DERP v0.2.0" instead of bare "v0.2.0".
-          title="Hyper-DERP $GITHUB_REF_NAME"
+          title="Hyper-DERP $TAG"
           if [ -f "$notes_file" ]; then
-            gh release create "$GITHUB_REF_NAME" \
+            gh release create "$TAG" \
               --repo "$GITHUB_REPOSITORY" \
               --title "$title" \
               --notes-file "$notes_file" \
@@ -295,7 +305,7 @@ jobs:
           else
             # Fallback: auto-generate from commit history when
             # we forgot to add a curated notes file.
-            gh release create "$GITHUB_REF_NAME" \
+            gh release create "$TAG" \
               --repo "$GITHUB_REPOSITORY" \
               --title "$title" \
               --generate-notes \
