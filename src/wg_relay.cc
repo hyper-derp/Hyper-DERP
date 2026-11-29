@@ -22,6 +22,8 @@
 
 #include <sodium.h>
 
+#include <array>
+#include <cctype>
 #include <chrono>
 #include <cstring>
 #include <fstream>
@@ -176,7 +178,7 @@ std::string SerializeRoster(
   out += "# wg-relay roster — managed by `wg peer add` "
          "/ `wg link add`\n";
   out += "# format:\n";
-  out += "#   peer <name> <ip:port> [pubkey-b64] [label]\n";
+  out += "#   peer <name> <ip:port> [pubkey-b64|-] [label]\n";
   out += "#   link <name-a> <name-b>\n";
   out += "#   nic <peer-name> <iface>\n";
   for (const auto& p : peers) {
@@ -184,13 +186,15 @@ std::string SerializeRoster(
     out += p.name;
     out += ' ';
     out += p.endpoint_str;
-    if (!p.pubkey_b64.empty()) {
+    // "-" holds the pubkey column when only a label is set;
+    // without it the label was silently dropped.
+    if (!p.pubkey_b64.empty() || !p.label.empty()) {
       out += ' ';
-      out += p.pubkey_b64;
-      if (!p.label.empty()) {
-        out += ' ';
-        out += p.label;
-      }
+      out += p.pubkey_b64.empty() ? "-" : p.pubkey_b64;
+    }
+    if (!p.label.empty()) {
+      out += ' ';
+      out += p.label;
     }
     out += '\n';
   }
@@ -231,9 +235,44 @@ bool WriteRosterAtomic(const std::string& path,
 // Return false on duplicate name / unknown peer / link
 // invariant violations.
 
+bool DecodeWgPubkey(const std::string& b64,
+                    std::array<uint8_t, 32>* out);
+
+// Names and labels end up in the line-oriented roster file
+// (and in logs), so they must not be able to carry spaces or
+// newlines into it: "a\nlink x y" as a label would otherwise
+// inject a link on the next restart.
+bool ValidPeerName(const std::string& name) {
+  if (name.empty() || name.size() > 64) return false;
+  for (unsigned char c : name) {
+    if (!std::isalnum(c) && c != '-' && c != '_' && c != '.') {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool ValidPeerLabel(const std::string& label) {
+  if (label.size() > 128) return false;
+  for (unsigned char c : label) {
+    if (c < 0x20 || c == 0x7f) return false;
+  }
+  // Leading spaces are trimmed when the roster is read back.
+  return label.empty() || label.front() != ' ';
+}
+
+// Exactly the 44-character base64 form `wg pubkey` prints.
+bool ValidPubkey(const std::string& b64) {
+  std::array<uint8_t, 32> raw{};
+  return b64.size() == 44 && b64.back() == '=' &&
+         b64.find_first_of(" \t\r\n") == std::string::npos &&
+         DecodeWgPubkey(b64, &raw);
+}
+
 bool PeerAddLocked(WgRelay* r, const std::string& name,
                     const std::string& endpoint,
                     const std::string& label) {
+  if (!ValidPeerName(name) || !ValidPeerLabel(label)) return false;
   for (const auto& p : r->peers) {
     if (p.name == name) return false;
   }
@@ -251,6 +290,8 @@ bool PeerAddLocked(WgRelay* r, const std::string& name,
 
 bool PeerKeyLocked(WgRelay* r, const std::string& name,
                     const std::string& pubkey_b64) {
+  // Empty clears the key.
+  if (!pubkey_b64.empty() && !ValidPubkey(pubkey_b64)) return false;
   for (auto& p : r->peers) {
     if (p.name == name) {
       p.pubkey_b64 = pubkey_b64;
@@ -371,9 +412,12 @@ void LoadRosterFile(WgRelay* r,
         ++bad;
         continue;
       }
+      if (pubkey == "-") pubkey.clear();
       if (PeerAddLocked(r, name, endpoint, label)) {
-        if (!pubkey.empty()) {
-          PeerKeyLocked(r, name, pubkey);
+        if (!pubkey.empty() && !PeerKeyLocked(r, name, pubkey)) {
+          spdlog::warn("wg-relay roster: ignoring malformed "
+                       "pubkey for peer {}",
+                       name);
         }
         ++peers;
       } else {
@@ -2076,7 +2120,8 @@ std::vector<WgRelayLinkInfo> WgRelayListLinks(
 
 std::string WgRelayShowConfig(
     const WgRelay* r, const std::string& name,
-    const std::string& relay_advertised_endpoint) {
+    const std::string& relay_advertised_endpoint,
+    const WgRelayConfigHints& hints) {
   std::lock_guard lk(r->peers_mu);
   const WgRelayPeer* self = nullptr;
   for (const auto& p : r->peers) {
@@ -2099,8 +2144,12 @@ std::string WgRelayShowConfig(
   std::string out;
   out += "[Interface]\n";
   out += "# PrivateKey = (paste your `wg genkey` output)\n";
-  out += "# Address    = (your tunnel IP, e.g. "
-         "10.99.0.1/24)\n";
+  if (!hints.address.empty()) {
+    out += "Address      = " + hints.address + "\n";
+  } else {
+    out += "# Address    = (your tunnel IP, e.g. "
+           "10.99.0.1/24)\n";
+  }
   out += "ListenPort   = 51820\n";
   out += "\n";
   if (partner) {
@@ -2118,12 +2167,20 @@ std::string WgRelayShowConfig(
       out += partner->pubkey_b64;
       out += "\n";
     } else {
-      out +=
-          "# PublicKey           = (set with `wg peer "
-          "key " +
-          partner->name + " <pubkey>` on the relay)\n";
+      out += "# PublicKey           = (" + partner->name +
+             "'s public key: Set key in the web UI, or `wg peer "
+             "key " +
+             partner->name + " <pubkey>` in hdcli)\n";
     }
-    out += "AllowedIPs          = (your call)\n";
+    // A placeholder value here used to make the whole file
+    // unparseable for wg-quick; keep it a comment unless the
+    // caller knows the partner's address.
+    if (!hints.allowed_ips.empty()) {
+      out += "AllowedIPs          = " + hints.allowed_ips + "\n";
+    } else {
+      out += "# AllowedIPs        = (the other device's tunnel IP, "
+             "e.g. 10.99.0.2/32)\n";
+    }
     out += "Endpoint            = ";
     out += relay_advertised_endpoint;
     out += "\n";

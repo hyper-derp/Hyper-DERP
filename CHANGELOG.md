@@ -3,6 +3,41 @@
 All notable changes to this project will be documented in
 this file. Format based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.3.0] - unreleased
+
+### Added — web UI
+
+- **Browser admin UI in every mode**, served by the daemon itself on `127.0.0.1:8080` (`web_ui:` config block, `--web-ui-port`, `--web-ui-bind`). It has these pages:
+  - Overview with a live five-minute traffic chart.
+  - Connected DERP/HD clients.
+  - HD enrollment approvals.
+  - WireGuard peer and link management, which generates each device's complete `wg-quick` config including its tunnel addresses.
+  - A generator for the Tailscale policy-file `derpMap` and the Headscale DERP map entry.
+  - Password change.
+
+  The static files are embedded in the binary at build time (`ui/`, `cmake/embed_web_assets.cmake`), and nothing loads from other origins.
+- **Login.** On first start the daemon generates a password, logs it once (`web ui: initial password: …`) and stores its Argon2id hash in `$STATE_DIRECTORY/web-ui.passwd`. `HD_WEB_UI_PASSWORD` overrides the file. Sessions are HttpOnly SameSite=Strict cookies valid for 12 h. Every state-changing call needs a per-session CSRF token. Five failed logins from one address lock it out for five minutes. Responses carry a strict CSP.
+- **`docs/getting_started.md`**: install → web UI → Tailscale/Headscale relay with Let's Encrypt (via systemd `LoadCredential=`), or WireGuard relay, with ports and troubleshooting.
+- The container image exposes 8080, keeps the password hash in its state volume, and the smoke test logs into the UI in both modes.
+
+### Changed
+
+- **State-changing `/api/v1` calls on the metrics port are loopback-only.** They have no authentication, and Crow binds every interface, so anyone who could reach the metrics port could approve, deny or revoke HD peers. Remote callers now get 403 unless `metrics.admin_api_remote: true` / `--metrics-admin-remote` is set. Read-only endpoints and `/metrics` are unchanged.
+- **The htmx admin page at `/admin` on the metrics port is removed**, replaced by the web UI. It loaded htmx from unpkg.com at runtime.
+- `hyper-derp.service` sets `StateDirectory=hyper-derp` itself (previously only the wg-mode drop-in did).
+- `wg peer show-config` output always parses as a `wg-quick` file: the `AllowedIPs = (your call)` placeholder was invalid syntax and is now a comment. The web UI fills in real addresses.
+
+### Fixed
+
+- **WireGuard peer labels were lost on restart unless the peer had a pubkey.** The roster writer only emitted the label after a pubkey. A `-` now holds the pubkey column, and old roster files load unchanged.
+- **WireGuard peer names, labels and pubkeys are validated**:
+  - names: 1–64 characters of `[A-Za-z0-9_.-]`
+  - labels: at most 128 characters, no control characters
+  - pubkeys: 44-character base64 of 32 bytes
+
+  A name or label containing a newline used to be written verbatim into the line-oriented roster file, where it could inject extra `peer`/`link` lines on the next start.
+- **`main()` no longer overflows the stack in debug builds.** `Server` (several MB of inline peer tables) lived on the stack twice; debug builds needed ~16 MB and crashed before the first line under the default 8 MB limit. It is now heap-allocated.
+
 ## [0.2.2] - 2026-11-29
 
 ### Added — container image

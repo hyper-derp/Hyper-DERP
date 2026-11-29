@@ -26,6 +26,15 @@ metrics:
   port: 9100
   debug_endpoints: false
 
+# Browser admin UI. Inside the container it listens on all
+# interfaces; publish it to the host's loopback
+# (-p 127.0.0.1:8080:8080). The first start logs a generated
+# password; or set HD_WEB_UI_PASSWORD.
+web_ui:
+  bind: 0.0.0.0
+  port: 8080
+  password_file: /var/lib/hyper-derp/web-ui.passwd
+
 # Operator CLI channel: `docker exec -it hyper-derp hdcli`.
 einheit:
   ctl_endpoint: ipc:///tmp/einheit/hd-relay.ctl

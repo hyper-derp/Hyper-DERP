@@ -2,8 +2,10 @@
 /// @brief HTTP metrics server using Crow with optional TLS.
 ///
 /// Exposes Prometheus text format at /metrics, health check
-/// at /health, and debug introspection at /debug/workers and
-/// /debug/peers.
+/// at /health, debug introspection at /debug/workers and
+/// /debug/peers, and the HD management API under /api/v1
+/// (state-changing calls loopback-only unless
+/// metrics.admin_api_remote is set).
 
 #include <crow.h>
 
@@ -29,8 +31,39 @@
 
 namespace hyper_derp {
 
+bool MetricsIsLoopback(const std::string& addr) {
+  return addr.starts_with("127.") || addr == "::1" ||
+         addr.starts_with("::ffff:127.");
+}
+
+/// Refuses state-changing requests (anything but GET/HEAD) from
+/// non-loopback addresses. The /api/v1 admin routes have no
+/// authentication of their own; the web UI is the authenticated
+/// way to manage a relay remotely.
+struct AdminApiGuard {
+  struct context {};
+  bool allow_remote = false;
+
+  void before_handle(crow::request& req, crow::response& res,
+                     context& /*ctx*/) {
+    if (allow_remote || req.method == crow::HTTPMethod::Get ||
+        req.method == crow::HTTPMethod::Head ||
+        MetricsIsLoopback(req.remote_ip_address)) {
+      return;
+    }
+    res.code = 403;
+    res.body =
+        "admin API is loopback-only; use the web UI, or set "
+        "metrics.admin_api_remote: true\n";
+    res.end();
+  }
+
+  void after_handle(crow::request& /*req*/, crow::response& /*res*/,
+                    context& /*ctx*/) {}
+};
+
 struct MetricsServer {
-  crow::SimpleApp app;
+  crow::App<AdminApiGuard> app;
   std::thread thread;
   Ctx* ctx;
   HdPeerRegistry* hd_peers;
@@ -846,567 +879,6 @@ static void RegisterHdRoutes(MetricsServer* ms) {
   });
 }
 
-// -- HTMX admin UI -----------------------------------------------------------
-
-namespace {
-
-// Minimal HTML shell. The peer table is loaded and
-// refreshed by htmx every 2s; action buttons POST via
-// hx-post and swap the updated fragment in place.
-constexpr const char* kAdminIndexHtml = R"HTML(<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<title>hyper-derp admin</title>
-<script src="https://unpkg.com/htmx.org@1.9.12"></script>
-<style>
-body{font:14px/1.4 ui-monospace,monospace;margin:2em;
-  max-width:1100px}
-h1{font-size:1.1em;margin:0 0 1em}
-table{border-collapse:collapse;width:100%;margin:.5em 0}
-th,td{padding:.3em .6em;border-bottom:1px solid #ddd;
-  text-align:left;vertical-align:top}
-th{background:#f6f6f6;font-weight:600}
-.key{font-size:.8em;word-break:break-all;max-width:420px}
-.state{text-transform:uppercase;font-size:.78em;
-  letter-spacing:.05em;padding:.1em .4em;border-radius:3px}
-.state.pending{background:#fef3c7;color:#854d0e}
-.state.approved{background:#dcfce7;color:#166534}
-.state.denied{background:#fee2e2;color:#991b1b}
-button{font:inherit;padding:.2em .6em;margin-right:.3em;
-  cursor:pointer}
-.muted{color:#888}
-.topbar{display:flex;justify-content:space-between;
-  align-items:center;margin-bottom:1em}
-</style>
-</head>
-<body>
-<div class="topbar">
-<h1>hyper-derp admin</h1>
-<div id="relay-status" hx-get="/admin/status"
-  hx-trigger="load, every 5s" hx-swap="innerHTML"></div>
-</div>
-<nav style="margin-bottom:1em">
-<a href="#" hx-get="/admin/peers" hx-target="#peers"
-  hx-swap="innerHTML">peers</a> |
-<a href="#" hx-get="/admin/audit" hx-target="#peers"
-  hx-swap="innerHTML">audit</a>
-</nav>
-<div id="peers" hx-get="/admin/peers"
-  hx-trigger="load, every 2s" hx-swap="innerHTML"></div>
-</body>
-</html>
-)HTML";
-
-const char* IntentName(HdIntent i) {
-  switch (i) {
-    case HdIntent::kPreferDirect:
-      return "prefer_direct";
-    case HdIntent::kRequireDirect:
-      return "require_direct";
-    case HdIntent::kPreferRelay:
-      return "prefer_relay";
-    case HdIntent::kRequireRelay:
-      return "require_relay";
-  }
-  return "?";
-}
-
-std::string RenderPolicyCell(const HdPeerPolicy& pol) {
-  std::string out;
-  if (!pol.has_pin && !pol.override_client &&
-      pol.audit_tag.empty()) {
-    out = "<span class=\"muted\">—</span>";
-  } else {
-    if (pol.has_pin) {
-      out += IntentName(pol.pinned_intent);
-      if (pol.override_client) {
-        out += " (override)";
-      }
-    } else {
-      out += "<span class=\"muted\">no pin</span>";
-    }
-    if (!pol.audit_tag.empty()) {
-      out += " <em>[";
-      out += pol.audit_tag;
-      out += "]</em>";
-    }
-  }
-  return out;
-}
-
-std::string RenderPeerRow(const std::string& hex,
-                          const std::string& state,
-                          int fd,
-                          int rule_count,
-                          const HdPeerPolicy& pol) {
-  std::string row;
-  row.reserve(768);
-  row += "<tr><td class=\"key\">";
-  row += hex;
-  row += "</td><td><span class=\"state ";
-  row += state;
-  row += "\">";
-  row += state;
-  row += "</span></td><td>";
-  row += std::to_string(fd);
-  row += "</td><td>";
-  row += std::to_string(rule_count);
-  row += "</td><td>";
-  row += RenderPolicyCell(pol);
-  row += "</td><td>";
-  if (state == "pending") {
-    row += "<button hx-post=\"/admin/peers/";
-    row += hex;
-    row += "/approve\" hx-target=\"#peers\" "
-           "hx-swap=\"innerHTML\">approve</button>";
-    row += "<button hx-post=\"/admin/peers/";
-    row += hex;
-    row += "/deny\" hx-target=\"#peers\" "
-           "hx-swap=\"innerHTML\">deny</button>";
-  } else if (state == "approved") {
-    row += "<button hx-get=\"/admin/peers/";
-    row += hex;
-    row += "/policy\" hx-target=\"#peers\" "
-           "hx-swap=\"innerHTML\">edit policy</button>";
-    row += "<button hx-delete=\"/admin/peers/";
-    row += hex;
-    row += "\" hx-target=\"#peers\" "
-           "hx-swap=\"innerHTML\" "
-           "hx-confirm=\"Revoke this peer? "
-           "Key will be added to the denylist.\">"
-           "revoke</button>";
-  }
-  row += "</td></tr>";
-  return row;
-}
-
-std::string RenderPolicyForm(const std::string& hex,
-                             const HdPeerPolicy& pol) {
-  auto opt = [&](const char* v,
-                 HdIntent want) -> std::string {
-    std::string o = "<option value=\"";
-    o += v;
-    if (pol.has_pin && pol.pinned_intent == want) {
-      o += "\" selected>";
-    } else {
-      o += "\">";
-    }
-    o += v;
-    o += "</option>";
-    return o;
-  };
-  std::string h;
-  h.reserve(1024);
-  h += "<div style=\"padding:1em;border:1px solid #ccc;"
-       "border-radius:4px\">";
-  h += "<h3 style=\"margin-top:0\">policy for ";
-  h += hex;
-  h += "</h3>";
-  h += "<form hx-put=\"/admin/peers/";
-  h += hex;
-  h += "/policy\" hx-ext=\"json-enc\" "
-       "hx-target=\"#peers\" hx-swap=\"innerHTML\">";
-  h += "<label><input type=\"checkbox\" name=\"has_pin\"";
-  if (pol.has_pin) h += " checked";
-  h += "> has_pin</label><br>";
-  h += "<label><input type=\"checkbox\" "
-       "name=\"override_client\"";
-  if (pol.override_client) h += " checked";
-  h += "> override_client</label><br>";
-  h += "<label>pinned_intent: "
-       "<select name=\"pinned_intent\">";
-  h += opt("prefer_direct", HdIntent::kPreferDirect);
-  h += opt("require_direct", HdIntent::kRequireDirect);
-  h += opt("prefer_relay", HdIntent::kPreferRelay);
-  h += opt("require_relay", HdIntent::kRequireRelay);
-  h += "</select></label><br>";
-  h += "<label>audit_tag: <input name=\"audit_tag\" "
-       "value=\"";
-  h += pol.audit_tag;
-  h += "\"></label><br>";
-  h += "<label>reason: <input name=\"reason\" value=\"";
-  h += pol.reason;
-  h += "\"></label><br>";
-  h += "<button type=\"submit\">save</button> ";
-  h += "<button type=\"button\" "
-       "hx-get=\"/admin/peers\" hx-target=\"#peers\" "
-       "hx-swap=\"innerHTML\">cancel</button> ";
-  h += "<button type=\"button\" hx-delete=\"/admin/peers/";
-  h += hex;
-  h += "/policy\" hx-target=\"#peers\" "
-       "hx-swap=\"innerHTML\">clear</button>";
-  h += "</form></div>";
-  return h;
-}
-
-std::string RenderPeerList(HdPeerRegistry* reg) {
-  struct Snap {
-    std::string hex;
-    std::string state;
-    int fd;
-    int rule_count;
-    HdPeerPolicy policy;
-  };
-  std::vector<Snap> snaps;
-  {
-    std::lock_guard lock(reg->mutex);
-    for (int i = 0; i < kHdMaxPeers; i++) {
-      auto& p = reg->peers[i];
-      if (p.occupied != 1) continue;
-      char hex[kKeySize * 2 + 1];
-      KeyToHex(p.key, hex);
-      Snap s;
-      s.hex = hex;
-      s.state = p.state == HdPeerState::kApproved
-                    ? "approved"
-                    : p.state == HdPeerState::kPending
-                    ? "pending" : "denied";
-      s.fd = p.fd;
-      s.rule_count = p.rule_count;
-      s.policy = reg->policies[i];
-      snaps.push_back(std::move(s));
-    }
-  }
-  std::string html;
-  html.reserve(4096);
-  html += "<table><thead><tr><th>peer key</th>"
-          "<th>state</th><th>fd</th><th>rules</th>"
-          "<th>policy</th>"
-          "<th>actions</th></tr></thead><tbody>";
-  if (snaps.empty()) {
-    html += "<tr><td colspan=\"6\" class=\"muted\">"
-            "no peers</td></tr>";
-  }
-  for (auto& s : snaps) {
-    html += RenderPeerRow(s.hex, s.state, s.fd,
-                          s.rule_count, s.policy);
-  }
-  html += "</tbody></table>";
-  return html;
-}
-
-}  // namespace
-
-static void RegisterAdminRoutes(MetricsServer* ms) {
-  if (!ms->hd_peers) return;
-
-  CROW_ROUTE(ms->app, "/admin")
-  ([]() {
-    crow::response r(200, kAdminIndexHtml);
-    r.add_header("Content-Type", "text/html");
-    return r;
-  });
-
-  CROW_ROUTE(ms->app, "/admin/peers")
-  ([ms]() {
-    crow::response r(200, RenderPeerList(ms->hd_peers));
-    r.add_header("Content-Type", "text/html");
-    return r;
-  });
-
-  CROW_ROUTE(ms->app, "/admin/audit")
-  ([ms]() {
-    std::string html;
-    html.reserve(8192);
-    html += "<table><thead><tr><th>ts</th>"
-            "<th>client</th><th>target</th>"
-            "<th>intent</th><th>decision</th>"
-            "<th>reason</th></tr></thead><tbody>";
-    if (!ms->audit_ring) {
-      html += "<tr><td colspan=\"6\" class=\"muted\">"
-              "audit ring not wired</td></tr>";
-    } else {
-      std::vector<HdAuditRecord> snap(50);
-      int n = HdAuditSnapshot(ms->audit_ring,
-                              snap.data(), 50);
-      if (n == 0) {
-        html += "<tr><td colspan=\"6\" "
-                "class=\"muted\">no decisions "
-                "yet</td></tr>";
-      }
-      for (int i = 0; i < n; i++) {
-        const auto& r = snap[i];
-        time_t secs = static_cast<time_t>(
-            r.ts_ns / 1000000000ULL);
-        char ts[32];
-        struct tm tmv{};
-        gmtime_r(&secs, &tmv);
-        strftime(ts, sizeof(ts), "%H:%M:%S", &tmv);
-        static const char* kIntent[] = {
-            "prefer_direct", "require_direct",
-            "prefer_relay", "require_relay"};
-        static const char* kMode[] = {"denied",
-                                       "direct",
-                                       "relayed"};
-        char ck[kKeySize * 2 + 1];
-        char tk[kKeySize * 2 + 1];
-        KeyToHex(r.client_key, ck);
-        KeyToHex(r.target_key, tk);
-        html += "<tr><td>";
-        html += ts;
-        html += "</td><td class=\"key\">";
-        html += std::string(ck, 16);
-        html += "...</td><td class=\"key\">";
-        html += std::string(tk, 16);
-        html += "...</td><td>";
-        html += kIntent[
-            static_cast<int>(r.client_intent) & 3];
-        html += "</td><td><span class=\"state ";
-        html += kMode[
-            static_cast<int>(r.mode) & 3];
-        html += "\">";
-        html += kMode[
-            static_cast<int>(r.mode) & 3];
-        html += "</span></td><td>";
-        if (r.deny_reason != HdDenyReason::kNone) {
-          html += "0x";
-          char hex[8];
-          snprintf(hex, sizeof(hex), "%04x",
-                   static_cast<int>(r.deny_reason));
-          html += hex;
-        } else {
-          html += "—";
-        }
-        html += "</td></tr>";
-      }
-    }
-    html += "</tbody></table>";
-    crow::response r(200, html);
-    r.add_header("Content-Type", "text/html");
-    return r;
-  });
-
-  CROW_ROUTE(ms->app, "/admin/status")
-  ([ms]() {
-    std::string html;
-    {
-      std::lock_guard lock(ms->hd_peers->mutex);
-      html += "<span class=\"muted\">relay_id=";
-      html += std::to_string(ms->hd_peers->relay_id);
-      html += " · peers=";
-      html += std::to_string(ms->hd_peers->peer_count);
-      html += " · denylist=";
-      html += std::to_string(
-          ms->hd_peers->denylist.size());
-      html += " · mode=";
-      html += ms->hd_peers->enroll_mode ==
-                      HdEnrollMode::kAutoApprove
-                  ? "auto"
-                  : "manual";
-      html += "</span>";
-    }
-    crow::response r(200, html);
-    r.add_header("Content-Type", "text/html");
-    return r;
-  });
-
-  CROW_ROUTE(ms->app,
-             "/admin/peers/<string>/approve")
-  .methods("POST"_method)
-  ([ms](const std::string& key_hex) {
-    Key key{};
-    if (ParseKeyString(key_hex, &key) ==
-        KeyPrefix::kInvalid) {
-      return crow::response(400, "invalid key");
-    }
-    int fd = -1;
-    uint16_t pid = 0;
-    {
-      std::lock_guard lock(ms->hd_peers->mutex);
-      if (!HdPeersApprove(ms->hd_peers, key.data())) {
-        return crow::response(404, "peer not found");
-      }
-      auto* p = HdPeersLookup(ms->hd_peers, key.data());
-      if (p) {
-        fd = p->fd;
-        pid = p->peer_id;
-      }
-    }
-    if (fd >= 0) {
-      HdSendApproved(fd, key);
-      timeval tv{.tv_sec = 0, .tv_usec = 0};
-      setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO,
-                 &tv, sizeof(tv));
-      setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO,
-                 &tv, sizeof(tv));
-      DpAddPeer(ms->ctx, fd, key,
-                PeerProtocol::kHd, pid);
-    }
-    crow::response r(200, RenderPeerList(ms->hd_peers));
-    r.add_header("Content-Type", "text/html");
-    return r;
-  });
-
-  CROW_ROUTE(ms->app, "/admin/peers/<string>/deny")
-  .methods("POST"_method)
-  ([ms](const std::string& key_hex) {
-    Key key{};
-    if (ParseKeyString(key_hex, &key) ==
-        KeyPrefix::kInvalid) {
-      return crow::response(400, "invalid key");
-    }
-    int fd = -1;
-    {
-      std::lock_guard lock(ms->hd_peers->mutex);
-      auto* p = HdPeersLookup(ms->hd_peers, key.data());
-      if (!p) {
-        return crow::response(404, "peer not found");
-      }
-      fd = p->fd;
-      HdPeersDeny(ms->hd_peers, key.data());
-    }
-    if (fd >= 0) {
-      HdSendDenied(fd, 0, "denied by admin");
-      close(fd);
-    }
-    crow::response r(200, RenderPeerList(ms->hd_peers));
-    r.add_header("Content-Type", "text/html");
-    return r;
-  });
-
-  // Admin: GET policy — returns an edit-form fragment.
-  CROW_ROUTE(ms->app,
-             "/admin/peers/<string>/policy")
-  .methods("GET"_method)
-  ([ms](const std::string& key_hex) {
-    Key key{};
-    if (ParseKeyString(key_hex, &key) ==
-        KeyPrefix::kInvalid) {
-      return crow::response(400, "invalid key");
-    }
-    HdPeerPolicy pol;
-    {
-      std::lock_guard lock(ms->hd_peers->mutex);
-      auto* got =
-          HdPeersLookupPolicy(ms->hd_peers, key.data());
-      if (!got) {
-        return crow::response(404, "peer not found");
-      }
-      pol = *got;
-    }
-    crow::response r(200, RenderPolicyForm(key_hex, pol));
-    r.add_header("Content-Type", "text/html");
-    return r;
-  });
-
-  // Admin: PUT policy — form-url-encoded from HTMX.
-  CROW_ROUTE(ms->app,
-             "/admin/peers/<string>/policy")
-  .methods("PUT"_method)
-  ([ms](const crow::request& req,
-        const std::string& key_hex) {
-    Key key{};
-    if (ParseKeyString(key_hex, &key) ==
-        KeyPrefix::kInvalid) {
-      return crow::response(400, "invalid key");
-    }
-    // Parse application/x-www-form-urlencoded body.
-    HdPeerPolicy pol;
-    std::string body = req.body;
-    auto field = [&](const std::string& name)
-        -> std::string {
-      size_t pos = 0;
-      while (pos < body.size()) {
-        size_t eq = body.find('=', pos);
-        size_t amp = body.find('&', pos);
-        if (amp == std::string::npos) amp = body.size();
-        if (eq != std::string::npos && eq < amp) {
-          if (body.compare(pos, eq - pos, name) == 0) {
-            std::string v =
-                body.substr(eq + 1, amp - eq - 1);
-            // Minimal URL-decode: + -> space, %XX -> byte.
-            std::string out;
-            for (size_t i = 0; i < v.size(); i++) {
-              char c = v[i];
-              if (c == '+') {
-                out += ' ';
-              } else if (c == '%' && i + 2 < v.size()) {
-                int hi = std::stoi(
-                    v.substr(i + 1, 2), nullptr, 16);
-                out += static_cast<char>(hi);
-                i += 2;
-              } else {
-                out += c;
-              }
-            }
-            return out;
-          }
-        }
-        pos = amp + 1;
-      }
-      return {};
-    };
-    pol.has_pin = !field("has_pin").empty();
-    pol.override_client =
-        !field("override_client").empty();
-    std::string pin = field("pinned_intent");
-    if (pin == "prefer_direct") {
-      pol.pinned_intent = HdIntent::kPreferDirect;
-    } else if (pin == "require_direct") {
-      pol.pinned_intent = HdIntent::kRequireDirect;
-    } else if (pin == "prefer_relay") {
-      pol.pinned_intent = HdIntent::kPreferRelay;
-    } else if (pin == "require_relay") {
-      pol.pinned_intent = HdIntent::kRequireRelay;
-    }
-    pol.audit_tag = field("audit_tag");
-    pol.reason = field("reason");
-    if (!HdPeersSetPolicy(ms->hd_peers, key.data(),
-                          pol)) {
-      return crow::response(404, "peer not found");
-    }
-    crow::response r(200, RenderPeerList(ms->hd_peers));
-    r.add_header("Content-Type", "text/html");
-    return r;
-  });
-
-  // Admin: DELETE policy — clears to defaults.
-  CROW_ROUTE(ms->app,
-             "/admin/peers/<string>/policy")
-  .methods("DELETE"_method)
-  ([ms](const std::string& key_hex) {
-    Key key{};
-    if (ParseKeyString(key_hex, &key) ==
-        KeyPrefix::kInvalid) {
-      return crow::response(400, "invalid key");
-    }
-    if (!HdPeersClearPolicy(ms->hd_peers, key.data())) {
-      return crow::response(404, "peer not found");
-    }
-    crow::response r(200, RenderPeerList(ms->hd_peers));
-    r.add_header("Content-Type", "text/html");
-    return r;
-  });
-
-  CROW_ROUTE(ms->app, "/admin/peers/<string>")
-  .methods("DELETE"_method)
-  ([ms](const std::string& key_hex) {
-    Key key{};
-    if (ParseKeyString(key_hex, &key) ==
-        KeyPrefix::kInvalid) {
-      return crow::response(400, "invalid key");
-    }
-    int fd = -1;
-    {
-      std::lock_guard lock(ms->hd_peers->mutex);
-      auto* p = HdPeersLookup(ms->hd_peers, key.data());
-      if (!p) {
-        return crow::response(404, "peer not found");
-      }
-      fd = p->fd;
-      HdPeersRevoke(ms->hd_peers, key.data());
-    }
-    if (fd >= 0) {
-      DpRemovePeer(ms->ctx, key);
-      close(fd);
-    }
-    crow::response r(200, RenderPeerList(ms->hd_peers));
-    r.add_header("Content-Type", "text/html");
-    return r;
-  });
-}
-
 // -- Public API --------------------------------------------------------------
 
 MetricsServer* MetricsStart(const MetricsConfig& config,
@@ -1427,7 +899,8 @@ MetricsServer* MetricsStart(const MetricsConfig& config,
 
   RegisterRoutes(ms, config.enable_debug);
   RegisterHdRoutes(ms);
-  RegisterAdminRoutes(ms);
+  ms->app.get_middleware<AdminApiGuard>().allow_remote =
+      config.admin_api_remote;
 
   // Suppress Crow's internal logging noise.
   ms->app.loglevel(crow::LogLevel::Warning);

@@ -375,12 +375,24 @@ struct WgRelayLinkInfo {
 std::vector<WgRelayLinkInfo> WgRelayListLinks(
     const WgRelay* r);
 
+/// Optional values that turn the WgRelayShowConfig template
+/// into a config that works as-is.
+struct WgRelayConfigHints {
+  /// This device's tunnel address, e.g. "10.99.0.1/24".
+  std::string address;
+  /// The partner's tunnel IP(s), e.g. "10.99.0.2/32".
+  std::string allowed_ips;
+};
+
 /// Build the wg-quick [Peer] block(s) for `name` based
 /// on the peer's links. Returns the rendered config text
-/// or empty if the peer is unknown.
+/// or empty if the peer is unknown. Fields not given in
+/// `hints` are emitted as comments, so the output always
+/// parses.
 std::string WgRelayShowConfig(const WgRelay* r,
                                const std::string& name,
-                               const std::string& relay_advertised_endpoint);
+                               const std::string& relay_advertised_endpoint,
+                               const WgRelayConfigHints& hints = {});
 
 struct WgRelayStatsSnapshot {
   uint64_t rx_packets;

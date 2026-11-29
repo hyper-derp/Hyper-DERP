@@ -1,5 +1,7 @@
 """Unit tests for docker_smoke_test helpers (no Docker needed)."""
 
+import io
+import json
 import pathlib
 import subprocess
 import sys
@@ -28,6 +30,91 @@ class ParseTest(unittest.TestCase):
   def test_parse_scale_result_without_json(self):
     with self.assertRaises(smoke.SmokeError):
       smoke.parse_scale_result('connect failed\n')
+
+
+class WebHelpersTest(unittest.TestCase):
+  """Tests for the web UI helpers."""
+
+  def test_generated_password_found(self):
+    logs = ('[info] starting\n'
+            '[warning] web ui: initial password: abcd-efgh-jkmn-pqrs\n')
+    self.assertEqual(smoke.generated_password(logs), 'abcd-efgh-jkmn-pqrs')
+
+  def test_generated_password_missing(self):
+    self.assertIsNone(smoke.generated_password('[info] nothing here'))
+
+  def test_web_status_logs_in_then_reads_status(self):
+    seen = []
+
+    class Resp(io.BytesIO):
+      def __enter__(self):
+        return self
+
+      def __exit__(self, *exc):
+        return False
+
+    class Opener:
+      def open(self, req, timeout):
+        url = req if isinstance(req, str) else req.full_url
+        seen.append(url)
+        if url.endswith('/api/login'):
+          self_body = json.loads(req.data)
+          assert self_body == {'password': 'pw'}
+          return Resp(b'{"authenticated": true, "csrf": "x"}')
+        return Resp(b'{"mode": "derp"}')
+
+    st = smoke.web_status('http://h:1', 'pw', opener=Opener())
+    self.assertEqual(st, {'mode': 'derp'})
+    self.assertEqual(seen, ['http://h:1/api/login', 'http://h:1/api/status'])
+
+  def test_web_status_without_csrf_fails(self):
+    class Resp(io.BytesIO):
+      def __enter__(self):
+        return self
+
+      def __exit__(self, *exc):
+        return False
+
+    class Opener:
+      def open(self, req, timeout):
+        return Resp(b'{}')
+
+    with self.assertRaises(smoke.SmokeError):
+      smoke.web_status('http://h:1', 'pw', opener=Opener())
+
+
+class WebStatusWhenUpTest(unittest.TestCase):
+  """Tests for web_status_when_up."""
+
+  def test_retries_until_up(self):
+    calls = []
+
+    def fake(base, password):
+      calls.append(base)
+      if len(calls) < 3:
+        raise smoke.SmokeError('connection refused')
+      return {'mode': 'derp'}
+
+    orig = smoke.web_status
+    smoke.web_status = fake
+    try:
+      self.assertEqual(smoke.web_status_when_up('http://h', 'pw'),
+                       {'mode': 'derp'})
+    finally:
+      smoke.web_status = orig
+    self.assertEqual(len(calls), 3)
+
+  def test_gives_up_with_last_error(self):
+    def fake(base, password):
+      raise smoke.SmokeError('still down')
+
+    orig = smoke.web_status
+    smoke.web_status = fake
+    try:
+      with self.assertRaisesRegex(smoke.SmokeError, 'still down'):
+        smoke.web_status_when_up('http://h', 'pw', timeout=0)
+    finally:
+      smoke.web_status = orig
 
 
 class CheckScaleResultTest(unittest.TestCase):

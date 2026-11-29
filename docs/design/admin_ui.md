@@ -2,10 +2,9 @@
 
 ## Status
 
-Design. Not implemented. Specifies a minimal embedded web
-UI for operational visibility into a running Hyper-DERP
-instance, applicable to both `mode: derp` and
-`mode: wireguard`.
+Implemented in 0.3.0, with changes from this design: the UI manages state (WireGuard peers/links, HD approvals) rather than being read-only, so it has password login with sessions and CSRF tokens instead of optional basic auth, and it runs on its own port in every mode instead of on the metrics server. Operator documentation: [configuration.md](../configuration.md#web-ui) and [getting_started.md](../getting_started.md). Code: `src/web_ui.cc` (HTTP + API), `src/web_auth.cc` (password, sessions), `src/web_ui_backend.cc` (daemon access), `ui/` (embedded at build time by `cmake/embed_web_assets.cmake`). The log tail and per-peer pps columns below are not implemented.
+
+The original design follows.
 
 ## Goals
 

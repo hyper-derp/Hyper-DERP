@@ -45,6 +45,9 @@ add_library(libderp_obj OBJECT
   src/einheit_protocol.cc
   src/einheit_channel.cc
   src/wg_relay.cc
+  src/web_auth.cc
+  src/web_ui.cc
+  src/web_ui_backend.cc
   src/crypto/blake2s.cc
 )
 target_include_directories(libderp_obj PUBLIC
@@ -54,10 +57,34 @@ target_include_directories(libderp_obj PUBLIC
   ${BPF_INCLUDE_DIR}
   ${ZMQ_INCLUDE_DIR}
 )
+# Web UI static files, embedded into web_ui.cc at build time.
+set(WEB_UI_FILES index.html app.js style.css favicon.svg)
+set(WEB_UI_SRC_DIR ${PROJECT_SOURCE_DIR}/ui)
+set(WEB_UI_ASSETS_H ${CMAKE_BINARY_DIR}/generated/web_ui_assets.h)
+list(TRANSFORM WEB_UI_FILES PREPEND ${WEB_UI_SRC_DIR}/
+     OUTPUT_VARIABLE _web_ui_deps)
+add_custom_command(
+  OUTPUT ${WEB_UI_ASSETS_H}
+  COMMAND ${CMAKE_COMMAND} -E make_directory
+    ${CMAKE_BINARY_DIR}/generated
+  COMMAND ${CMAKE_COMMAND}
+    -DSRC_DIR=${WEB_UI_SRC_DIR}
+    -DOUT=${WEB_UI_ASSETS_H}
+    "-DFILES=${WEB_UI_FILES}"
+    -P ${PROJECT_SOURCE_DIR}/cmake/embed_web_assets.cmake
+  DEPENDS ${_web_ui_deps}
+    ${PROJECT_SOURCE_DIR}/cmake/embed_web_assets.cmake
+  COMMENT "Embedding web UI assets"
+  VERBATIM
+)
+add_custom_target(web_ui_assets DEPENDS ${WEB_UI_ASSETS_H})
+add_dependencies(libderp_obj web_ui_assets)
+
 target_include_directories(libderp_obj PRIVATE
   # Internal-only headers (not part of the public include/
   # tree) — e.g. src/crypto/blake2s.h.
   ${PROJECT_SOURCE_DIR}/src
+  ${CMAKE_BINARY_DIR}/generated
 )
 target_link_libraries(libderp_obj PUBLIC
   ${URING_LIB}

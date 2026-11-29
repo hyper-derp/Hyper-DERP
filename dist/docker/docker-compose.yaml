@@ -1,8 +1,10 @@
 # Hyper-DERP relay, DERP mode.
 #
-#   curl -fsSLO https://raw.githubusercontent.com/hyper-derp/Hyper-DERP/v0.2.x/dist/docker/docker-compose.yaml
-#   curl -fsSLO https://raw.githubusercontent.com/hyper-derp/Hyper-DERP/v0.2.x/dist/docker/seccomp.json
+#   curl -fsSLO https://raw.githubusercontent.com/hyper-derp/Hyper-DERP/v0.3.x/dist/docker/docker-compose.yaml
+#   curl -fsSLO https://raw.githubusercontent.com/hyper-derp/Hyper-DERP/v0.3.x/dist/docker/seccomp.json
 #   docker compose up -d
+#   docker compose logs | grep "initial password"   # web UI login
+#   open http://127.0.0.1:8080/
 #   docker compose exec hyper-derp hdcli show status
 #
 # seccomp.json is Docker's default profile plus the three io_uring
@@ -15,8 +17,12 @@ services:
     restart: unless-stopped
     security_opt:
       - seccomp=./seccomp.json
+    # environment:
+    #   HD_WEB_UI_PASSWORD: "choose-a-long-password"
     ports:
       - "3340:3340"
+      # Web UI: loopback only; reach it via SSH tunnel or a proxy.
+      - "127.0.0.1:8080:8080"
       # Metrics: keep on loopback unless you scrape remotely.
       - "127.0.0.1:9100:9100"
     volumes:

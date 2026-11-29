@@ -26,6 +26,7 @@
 #include "hyper_derp/ktls.h"
 #include "hyper_derp/metrics.h"
 #include "hyper_derp/turn.h"
+#include "hyper_derp/web_ui_config.h"
 #include "hyper_derp/xdp_loader.h"
 
 namespace hyper_derp {
@@ -187,6 +188,8 @@ struct ServerConfig {
   bool sqpoll = false;
   /// Metrics HTTP server configuration.
   MetricsConfig metrics;
+  /// Browser admin UI (all modes).
+  WebUiConfig web_ui;
   /// HD Protocol relay key (32-byte shared secret).
   /// Empty string = HD protocol disabled.
   std::string hd_relay_key;

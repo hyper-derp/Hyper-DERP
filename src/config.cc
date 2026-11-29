@@ -340,6 +340,13 @@ auto LoadConfig(const char* path, ServerConfig* config)
           return std::unexpected(err);
         config->metrics.enable_debug = v;
       }
+      if (m.has_child("admin_api_remote")) {
+        bool v = false;
+        if (!ReadBool(m["admin_api_remote"],
+                      "metrics.admin_api_remote", &v, &err))
+          return std::unexpected(err);
+        config->metrics.admin_api_remote = v;
+      }
     }
   }
 
@@ -668,6 +675,41 @@ auto LoadConfig(const char* path, ServerConfig* config)
             config->level2.turn_default_lifetime = v;
           }
         }
+      }
+    }
+  }
+
+  // Web UI (optional; enabled on loopback by default).
+  if (root.has_child("web_ui")) {
+    auto w = root["web_ui"];
+    if (w.is_map()) {
+      if (w.has_child("enabled")) {
+        bool v = true;
+        if (!ReadBool(w["enabled"], "web_ui.enabled", &v, &err))
+          return std::unexpected(err);
+        config->web_ui.enabled = v;
+      }
+      if (w.has_child("bind"))
+        ReadStr(w["bind"], &config->web_ui.bind);
+      if (w.has_child("port")) {
+        int v = 0;
+        if (!ReadInt(w["port"], "web_ui.port", &v, 1, 65535, &err))
+          return std::unexpected(err);
+        config->web_ui.port = static_cast<uint16_t>(v);
+      }
+      if (w.has_child("password_file"))
+        ReadStr(w["password_file"], &config->web_ui.password_file);
+      if (w.has_child("tls_cert"))
+        ReadStr(w["tls_cert"], &config->web_ui.tls_cert);
+      if (w.has_child("tls_key"))
+        ReadStr(w["tls_key"], &config->web_ui.tls_key);
+      if (w.has_child("public_host"))
+        ReadStr(w["public_host"], &config->web_ui.public_host);
+      if (config->web_ui.tls_cert.empty() !=
+          config->web_ui.tls_key.empty()) {
+        return MakeError(ConfigError::InvalidValue,
+                         "web_ui: set both tls_cert and tls_key, "
+                         "or neither");
       }
     }
   }

@@ -41,6 +41,9 @@ given, defaults are used.
 | `--tls-cert` | none | PEM cert (enables kTLS) |
 | `--tls-key` | none | PEM key (with --tls-cert) |
 | `--metrics-port` | 0 | Prometheus HTTP port (0=off) |
+| `--metrics-admin-remote` | off | Allow state-changing `/api/v1` calls from non-loopback addresses |
+| `--web-ui-port` | 8080 | Web UI port (0=off) |
+| `--web-ui-bind` | 127.0.0.1 | Web UI listen address |
 | `--debug-endpoints` | off | Enable /debug/* endpoints |
 | `--sqpoll` | off | io_uring SQPOLL mode |
 | `--log-level` | info | debug, info, warn, error |
@@ -154,7 +157,41 @@ net.core.somaxconn = 8192
 fs.file-max = 1048576
 ```
 
+## Web UI
+
+The relay serves a browser admin UI in every mode: an overview with live traffic, the connected clients, HD enrollment approvals, WireGuard peer and link management with ready-to-paste client configs, and a generator for the Tailscale / Headscale DERP map entry. It is on by default and listens on `127.0.0.1:8080`.
+
+```yaml
+web_ui:
+  enabled: true
+  bind: 127.0.0.1          # 0.0.0.0 to expose it (password-protected)
+  port: 8080
+  # password_file: /var/lib/hyper-derp/web-ui.passwd
+  # tls_cert: /etc/hyper-derp/ui-cert.pem
+  # tls_key: /etc/hyper-derp/ui-key.pem
+  # public_host: relay.example.com   # pre-fills client configs
+```
+
+### Password
+
+On first start the relay generates a password, logs it once at warning level and stores only its Argon2id hash in `password_file` (default `$STATE_DIRECTORY/web-ui.passwd`, i.e. `/var/lib/hyper-derp/web-ui.passwd` under systemd):
+
+```sh
+journalctl -u hyper-derp | grep "initial password"     # systemd
+docker logs hyper-derp 2>&1 | grep "initial password"   # Docker
+```
+
+Change it under Settings in the UI. To reset a lost password, delete the file and restart; a new one is generated and logged. Alternatively set `HD_WEB_UI_PASSWORD` in the environment (at least 10 characters). It then wins over the file and is not persisted.
+
+### Exposure
+
+Keep the default loopback bind and reach the UI through an SSH tunnel (`ssh -L 8080:127.0.0.1:8080 relay`) or a reverse proxy that terminates TLS. Binding `0.0.0.0` works (every API call needs a session; logins are rate limited per address) but then set `tls_cert`/`tls_key` so the password and session cookie aren't sent in clear text.
+
+Security details: sessions are HttpOnly SameSite=Strict cookies valid for 12 hours; every state-changing request also needs a per-session CSRF token header; five failed logins from one address lock it out for five minutes; responses carry a strict Content-Security-Policy and the UI loads nothing from other origins.
+
 ## Metrics
+
+State-changing calls on the metrics port's `/api/v1` management API (approve, deny, revoke, rules, policy) are unauthenticated, so since 0.3.0 they are accepted from loopback only and answered with 403 otherwise. Use the web UI for remote management, or set `metrics.admin_api_remote: true` (`--metrics-admin-remote`) on a trusted network. Read-only endpoints and `/metrics` are unaffected. The old htmx page at `/admin` on the metrics port is replaced by the web UI.
 
 ### Enabling Metrics
 
