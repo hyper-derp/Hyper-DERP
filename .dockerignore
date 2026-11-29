@@ -1,0 +1,15 @@
+# Keep the build context small: only sources needed to configure
+# and build go into the image.
+.git
+.github
+.cache
+.claude
+build
+build-*
+site
+graphics
+certs
+*.o
+*.a
+*.deb
+compile_commands.json

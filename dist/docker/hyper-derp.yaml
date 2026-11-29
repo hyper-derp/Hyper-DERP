@@ -1,0 +1,32 @@
+# Hyper-DERP default configuration for the container image.
+#
+# Mount your own file over /etc/hyper-derp/hyper-derp.yaml to
+# change it. The full reference with every option is shipped at
+# /etc/hyper-derp/hyper-derp.yaml.example inside the image.
+
+# derp (default) or wireguard. wireguard mode needs a
+# `wg_relay:` block; see docs/wireguard_relay_quickstart.md.
+mode: derp
+
+# DERP listen port.
+port: 3340
+
+# Worker threads. 0 = one per CPU available to the container.
+workers: 0
+
+# TLS certificate and key for kTLS. Mount them read-only under
+# /etc/hyper-derp/certs/ and uncomment. HD mode requires TLS.
+# tls_cert: /etc/hyper-derp/certs/cert.pem
+# tls_key: /etc/hyper-derp/certs/key.pem
+
+log_level: info
+
+# Prometheus /metrics and JSON /health.
+metrics:
+  port: 9100
+  debug_endpoints: false
+
+# Operator CLI channel: `docker exec -it hyper-derp hdcli`.
+einheit:
+  ctl_endpoint: ipc:///tmp/einheit/hd-relay.ctl
+  pub_endpoint: ipc:///tmp/einheit/hd-relay.pub

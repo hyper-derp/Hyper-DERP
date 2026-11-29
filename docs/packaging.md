@@ -1,209 +1,127 @@
-# Packaging — Docker Image
+# Container Image
 
-## Status
+`ghcr.io/hyper-derp/hyper-derp` is a multi-arch (`linux/amd64`, `linux/arm64`) image published by `.github/workflows/release.yml` on every release tag. It is built from the top-level `Dockerfile` and carries the same binaries as the `.deb`: `hyper-derp`, `hdcli` + `einheit`, `hdctl`, `hdwg`, the test/bench clients and `/usr/lib/hyper-derp/wg_relay.bpf.o`.
 
-Design. Not implemented. Specifies the Docker image for
-the Hyper-DERP v1 release. Applies to both `mode: derp`
-and `mode: wireguard`.
+| Tag | Meaning |
+|-----|---------|
+| `:0.2.2` | Exact release |
+| `:0.2` | Latest patch of a minor series |
+| `:latest` | Latest non-prerelease |
 
-## Goals
+Each image carries an SBOM and a build provenance attestation (`docker buildx imagetools inspect ghcr.io/hyper-derp/hyper-derp:0.2.2 --format '{{json .SBOM}}'`).
 
-- One image that runs the relay with sensible defaults.
-- Multi-stage build: fat builder, slim runtime.
-- Runs as non-root user inside the container.
-- Host-OS requirements documented and minimal.
-- Published to a container registry alongside the GitHub
-  release.
+## Image layout
 
-## Non-goals
+| Path | Purpose |
+|------|---------|
+| `/etc/hyper-derp/hyper-derp.yaml` | Container default config (`dist/docker/hyper-derp.yaml`): DERP on 3340, metrics on 9100, einheit IPC enabled |
+| `/etc/hyper-derp/hyper-derp.yaml.example` | Full reference config |
+| `/var/lib/hyper-derp/` | State volume (WG roster, commit log); owned by uid 10001 |
+| `/tmp/einheit/` | einheit IPC sockets for `hdcli` |
 
-- Not a Kubernetes operator. Users who want k8s deploy
-  write their own manifests around this image.
-- Not a systemd unit / Debian package. Those are separate
-  packaging tracks.
+The image runs as `hyperderp` (uid 10001) with no capabilities. Base is `debian:trixie-slim`, about 140 MB.
 
-## Base image
+## io_uring and seccomp
 
-**Builder:** `debian:13-slim` (matches the project's
-declared build target: `6.12.73+deb13-cloud-amd64`).
-Installs `build-essential`, `cmake`, `ninja-build`,
-`libssl-dev`, `liburing-dev`, `pkg-config`. About 500 MB,
-discarded.
+Docker's default seccomp profile has blocked `io_uring_setup`/`io_uring_enter`/`io_uring_register` since Docker 25, and the DERP data plane is built on io_uring. Under the stock profile every worker logs `worker N ring init failed` and the daemon exits non-zero.
 
-**Runtime:** `debian:13-slim`. Adds only:
+Run with `dist/docker/seccomp.json` instead. It is Docker's default profile ([moby/profiles](https://github.com/moby/profiles), pinned tag) plus exactly those three syscalls, so every other default restriction stays in place. It is generated, not hand-edited:
 
-- `libssl3` — kTLS + OpenSSL.
-- `liburing2` — io_uring shim.
-- `ca-certificates` — if operator mounts TLS certs.
-
-Expected runtime image size: ~90 MB. Stripped HD binary
-~4 MB; most of the image is the base layer.
-
-*Not Alpine.* Alpine's musl has historically caused
-io_uring edge-case differences and lacks kTLS tooling.
-Debian slim is worth the ~50 MB tradeoff.
-
-## Dockerfile sketch
-
-```dockerfile
-# syntax=docker/dockerfile:1.7
-
-FROM debian:13-slim AS builder
-RUN apt-get update && apt-get install -y --no-install-recommends \
-      build-essential cmake ninja-build \
-      libssl-dev liburing-dev pkg-config ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
-WORKDIR /src
-COPY . .
-RUN cmake -B build -G Ninja \
-      -DCMAKE_BUILD_TYPE=Release \
-      -DHD_WG_MODE=ON \
-      -DHD_ADMIN_UI=ON \
-    && cmake --build build --target hyper-derp \
-    && strip build/hyper-derp
-
-FROM debian:13-slim AS runtime
-RUN apt-get update && apt-get install -y --no-install-recommends \
-      libssl3 liburing2 ca-certificates \
-    && rm -rf /var/lib/apt/lists/* \
-    && useradd --system --no-create-home --shell /usr/sbin/nologin hyperderp \
-    && mkdir -p /etc/hyper-derp /var/lib/hyper-derp \
-    && chown hyperderp:hyperderp /var/lib/hyper-derp
-
-COPY --from=builder /src/build/hyper-derp /usr/local/bin/hyper-derp
-COPY dist/hyper-derp.yaml /etc/hyper-derp/hyper-derp.yaml
-
-USER hyperderp
-EXPOSE 3340/tcp 51820/udp 8080/tcp
-HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
-  CMD wget -qO- http://127.0.0.1:8080/api/status >/dev/null || exit 1
-ENTRYPOINT ["/usr/local/bin/hyper-derp", "--config", "/etc/hyper-derp/hyper-derp.yaml"]
+```sh
+tools/gen_seccomp_profile.py            # re-fetch the pinned upstream, rewrite dist/docker/seccomp.json
+tools/gen_seccomp_profile.py --tag seccomp/v0.4.0   # bump upstream
 ```
 
-## Host OS requirements
+`--security-opt seccomp=unconfined` also works but drops the whole syscall filter; prefer the profile.
 
-The image cannot provide these; the operator must:
+## DERP mode
 
-1. **kTLS kernel module** (`mode: derp` only).
-   `modprobe tls` on the host. Containers inherit the
-   host's module state. Document this in `OPERATIONS.md`.
+```sh
+curl -fsSLO https://raw.githubusercontent.com/hyper-derp/Hyper-DERP/v0.2.x/dist/docker/seccomp.json
 
-2. **Kernel ≥ 6.0** for full io_uring feature support.
-   `uname -r` on the host; the image will run on older
-   kernels with reduced features (no multishot, no
-   SEND_ZC) but performance suffers.
-
-3. **Sufficient `net.core.rmem_max` / `wmem_max`** for
-   UDP mode at high rate. Documented recommendation:
-   `sysctl -w net.core.rmem_max=16777216`.
-
-4. **BPF cap or NET_ADMIN** only if the operator enables
-   the future eBPF fast path. Not needed for v0.
-
-## Container capabilities
-
-Runs with default Docker capabilities (no `--privileged`,
-no `--cap-add`). Does **not** need:
-
-- `NET_ADMIN` (no interface manipulation).
-- `SYS_NICE` (no RT scheduling).
-- `IPC_LOCK` (slab allocator uses plain `mmap`).
-
-Needs only the default `NET_BIND_SERVICE` to bind below
-1024, which is irrelevant for the default ports
-(3340, 51820, 8080).
-
-## Volumes and configuration
-
-| Container path | Purpose | Typical mount |
-|----------------|---------|---------------|
-| `/etc/hyper-derp/hyper-derp.yaml` | Main config | Host config dir |
-| `/etc/hyper-derp/certs/` | TLS cert + key (DERP mode) | Host secret store / k8s secret |
-| `/etc/hyper-derp/peers/` | Per-peer HMAC secret files (WG mode) | Host secret store |
-| `/var/lib/hyper-derp/` | Runtime state (replay nonces, etc.) | Named volume |
-
-All paths configurable via the YAML file; the paths above
-are defaults.
-
-## Example run
-
-```bash
-docker run -d --name hyper-derp \
-  --restart unless-stopped \
+docker run -d --name hyper-derp --restart unless-stopped \
+  --security-opt seccomp=./seccomp.json \
   -p 3340:3340 \
-  -p 51820:51820/udp \
-  -p 127.0.0.1:8080:8080 \
-  -v /etc/hyper-derp:/etc/hyper-derp:ro \
+  -p 127.0.0.1:9100:9100 \
   -v hyper-derp-state:/var/lib/hyper-derp \
-  ghcr.io/hyper-derp/hyper-derp:v1.0.0
+  ghcr.io/hyper-derp/hyper-derp:0.2.2
+
+curl -s http://127.0.0.1:9100/health
+docker exec -it hyper-derp hdcli            # operator REPL
+docker exec hyper-derp hdcli show status    # one-shot
 ```
 
-Note the admin UI port `8080` bound to `127.0.0.1` on the
-host — matches the admin UI security default.
+Or with compose: `dist/docker/docker-compose.yaml` (keep `seccomp.json` next to it).
 
-## docker-compose.yaml
+### TLS / kTLS and HD mode
 
-Shipped in `dist/docker-compose.yaml` for operators who
-prefer compose:
+Mount a config and the certificate material read-only:
 
-```yaml
-services:
-  hyper-derp:
-    image: ghcr.io/hyper-derp/hyper-derp:v1.0.0
-    restart: unless-stopped
-    ports:
-      - "3340:3340"
-      - "51820:51820/udp"
-      - "127.0.0.1:8080:8080"
-    volumes:
-      - /etc/hyper-derp:/etc/hyper-derp:ro
-      - hyper-derp-state:/var/lib/hyper-derp
-    sysctls:
-      - net.core.rmem_max=16777216
-      - net.core.wmem_max=16777216
-
-volumes:
-  hyper-derp-state:
+```sh
+docker run -d --name hyper-derp --restart unless-stopped \
+  --security-opt seccomp=./seccomp.json \
+  -p 443:3340 \
+  -v ./hyper-derp.yaml:/etc/hyper-derp/hyper-derp.yaml:ro \
+  -v ./certs:/etc/hyper-derp/certs:ro \
+  -v hyper-derp-state:/var/lib/hyper-derp \
+  ghcr.io/hyper-derp/hyper-derp:0.2.2
 ```
 
-## Image build / publish
+with `tls_cert: /etc/hyper-derp/certs/cert.pem` and `tls_key: /etc/hyper-derp/certs/key.pem` in the config. The files must be readable by uid 10001. kTLS needs the host's `tls` module loaded (`modprobe tls` on the host; containers can't load modules). HD mode (`hd.relay_key`) refuses to start without TLS.
 
-- GitHub Actions workflow on tag push (`v*.*.*`):
-  1. `docker buildx` multi-arch: `amd64` + `arm64`.
-     Per the project's ARM targeting (Graviton / Ampere),
-     `arm64` is first-class, not an afterthought.
-  2. Push to `ghcr.io/hyper-derp/hyper-derp:<tag>` and
-     `:latest`.
-  3. Also publish a `:<tag>-debug` tag built with
-     `-DCMAKE_BUILD_TYPE=RelWithDebInfo` and unstripped
-     binary, for crash investigation.
-- Image is signed with cosign; signature published
-  alongside the image.
-- SBOM generated via `syft` and attached to the GitHub
-  release.
+## WireGuard relay mode
 
-## What this doesn't solve
+The relay matches peers by source `IP:port`, so it must see the peers' real addresses: use `--network host`. Docker's NAT on a bridge network can rewrite the source port of forwarded traffic.
 
-- **kTLS on container platforms that sandbox `setsockopt`**
-  (some PaaS, some strict security policies). If the host
-  rejects the `SOL_TLS` setsockopt, HD falls back to
-  userspace TLS via OpenSSL — slower but correct. Document
-  the detection path in `OPERATIONS.md`.
-- **IPv6 by default.** Requires `--sysctl
-  net.ipv6.conf.all.disable_ipv6=0` and the host's
-  Docker daemon having IPv6 enabled. Operator concern,
-  documented.
+Without XDP no capabilities are needed:
 
-## Work estimate
+```sh
+docker run -d --name hyper-derp --restart unless-stopped \
+  --network host \
+  --security-opt seccomp=./seccomp.json \
+  -v ./hyper-derp.yaml:/etc/hyper-derp/hyper-derp.yaml:ro \
+  -v hyper-derp-state:/var/lib/hyper-derp \
+  ghcr.io/hyper-derp/hyper-derp:0.2.2
+```
 
-| Item | Hours |
-|------|------:|
-| Dockerfile | 1–2 |
-| CI build + publish workflow | 3–4 |
-| Multi-arch cross-compile verification | 2–3 |
-| Documentation updates (`OPERATIONS.md`, `README.md`) | 1–2 |
-| **Total** | **7–11 h** |
+using the `mode: wireguard` config from [wireguard_relay_quickstart.md](wireguard_relay_quickstart.md), then `docker exec -it hyper-derp hdcli` in place of `hdcli` for the rest of that walkthrough.
 
-Small compared to WG mode and admin UI. The main risk is
-multi-arch kTLS behavior — worth a smoke test on each
-target arch before tagging.
+### With the XDP fast path
+
+XDP attach needs `CAP_NET_ADMIN` and `CAP_BPF`. Docker only gives added capabilities to root inside the container (a non-root user's effective set stays empty), so run as uid 0 but drop everything else:
+
+```sh
+docker run -d --name hyper-derp --restart unless-stopped \
+  --network host \
+  --user 0 --cap-drop ALL --cap-add NET_ADMIN --cap-add BPF \
+  --security-opt seccomp=./seccomp.json \
+  -v ./hyper-derp.yaml:/etc/hyper-derp/hyper-derp.yaml:ro \
+  -v hyper-derp-state:/var/lib/hyper-derp \
+  ghcr.io/hyper-derp/hyper-derp:0.2.2
+```
+
+with `wg_relay.xdp_interface: <nic>` in the config. The shipped seccomp profile allows `bpf()` only for processes holding `CAP_BPF` or `CAP_SYS_ADMIN`, so this works without loosening it. `--xdp-mode` is a CLI flag only (default `drv`). On NICs without native XDP (e.g. gVNIC) append `--config /etc/hyper-derp/hyper-derp.yaml --xdp-mode auto` after the image name. Arguments there replace the image's default `CMD`, so `--config` has to be repeated.
+
+## Host requirements
+
+The container can't set these; configure them on the host.
+
+- Kernel ≥ 6.1 for `DEFER_TASKRUN` (the data plane logs `worker N using DEFER_TASKRUN` when it is available).
+- `modprobe tls` for kTLS; `modprobe wireguard` only if you run `hdwg` against the host's interfaces.
+- `net.core.rmem_max` / `net.core.wmem_max` if you set `sockbuf:`. These are not namespaced, so `--sysctl` can't set them per container. See [OPERATIONS.md](../OPERATIONS.md#sysctl-settings).
+- `workers: 0` sizes to the CPUs the container can see. `--cpus` is a CFS quota and doesn't change that count, so set `workers:` explicitly, or use `--cpuset-cpus`, when limiting CPU.
+
+## Building locally
+
+```sh
+docker build -t hyper-derp:dev .
+docker build --build-arg BUILD_TYPE=RelWithDebInfo -t hyper-derp:dbg .   # unstripped
+tools/docker_smoke_test.py hyper-derp:dev
+```
+
+`tools/docker_smoke_test.py` is what CI runs on every PR (amd64) and on both architectures before a release image is pushed. It checks that the daemon fails fast under the stock seccomp profile, that DERP mode serves `/health`, answers `hdcli`, relays traffic without loss and stops cleanly on `docker stop`, and that `mode: wireguard` starts.
+
+## Not covered
+
+- Kubernetes manifests or Helm charts. The image works in a pod with the same seccomp profile (`securityContext.seccompProfile: Localhost`), but no manifests ship.
+- Image signing with cosign. Provenance and SBOM attestations ship; signatures don't yet.
