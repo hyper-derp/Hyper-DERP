@@ -26,7 +26,7 @@ rcmd "pkill -9 -f hyper-derp 2>/dev/null; sleep 1"
 rcmd "cat > /tmp/start.sh << 'EOF'
 #!/bin/bash
 ./hyper-derp --port 3341 --workers 4 \
-  --metrics-port 9191 --debug-endpoints \
+  --metrics-port 9191 --debug-endpoints --metrics-admin-remote \
   --hd-relay-key aaaa1111bbbb2222cccc3333dddd4444eeee5555ffff6666aaaa7777bbbb8888 \
   --hd-enroll-mode auto > /tmp/relay.log 2>&1 &
 disown

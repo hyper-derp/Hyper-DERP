@@ -22,7 +22,14 @@ struct MetricsConfig {
   std::string tls_key;
   /// Enable /debug/* endpoints (exposes peer keys).
   bool enable_debug = false;
+  /// Accept state-changing /api/v1 calls from non-loopback
+  /// addresses. They are unauthenticated, so this is off by
+  /// default; only for trusted networks (e.g. bench rigs).
+  bool admin_api_remote = false;
 };
+
+/// True for 127.0.0.0/8, ::1 and IPv4-mapped loopback.
+bool MetricsIsLoopback(const std::string& addr);
 
 /// Opaque metrics server handle.
 struct MetricsServer;

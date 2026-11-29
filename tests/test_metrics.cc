@@ -4,6 +4,7 @@
 #include "hyper_derp/metrics.h"
 
 #include <arpa/inet.h>
+#include <ifaddrs.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -11,6 +12,8 @@
 #include <atomic>
 #include <chrono>
 #include <csignal>
+#include <memory>
+#include <string>
 #include <thread>
 
 #include <gtest/gtest.h>
@@ -100,6 +103,84 @@ TEST(MetricsTest, PortZeroDisables) {
   // Null handle is a no-op.
   MetricsStop(nullptr);
 }
+
+TEST(MetricsTest, LoopbackDetection) {
+  EXPECT_TRUE(MetricsIsLoopback("127.0.0.1"));
+  EXPECT_TRUE(MetricsIsLoopback("127.8.9.10"));
+  EXPECT_TRUE(MetricsIsLoopback("::1"));
+  EXPECT_TRUE(MetricsIsLoopback("::ffff:127.0.0.1"));
+  EXPECT_FALSE(MetricsIsLoopback("10.0.0.1"));
+  EXPECT_FALSE(MetricsIsLoopback("1.27.0.0"));
+  EXPECT_FALSE(MetricsIsLoopback("::ffff:10.0.0.1"));
+  EXPECT_FALSE(MetricsIsLoopback(""));
+}
+
+/// First non-loopback IPv4 address of this host, or empty.
+std::string LocalNonLoopbackIp() {
+  ifaddrs* ifs = nullptr;
+  if (getifaddrs(&ifs) != 0) return {};
+  std::string out;
+  for (ifaddrs* i = ifs; i; i = i->ifa_next) {
+    if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET) continue;
+    char buf[INET_ADDRSTRLEN];
+    auto* a = reinterpret_cast<sockaddr_in*>(i->ifa_addr);
+    inet_ntop(AF_INET, &a->sin_addr, buf, sizeof(buf));
+    if (std::string(buf).starts_with("127.")) continue;
+    out = buf;
+    break;
+  }
+  freeifaddrs(ifs);
+  return out;
+}
+
+/// POSTs to `path` on ip:port and returns the HTTP status.
+int PostStatus(const std::string& ip, uint16_t port,
+               const std::string& path) {
+  int fd = socket(AF_INET, SOCK_STREAM, 0);
+  sockaddr_in addr{};
+  addr.sin_family = AF_INET;
+  addr.sin_port = htons(port);
+  inet_pton(AF_INET, ip.c_str(), &addr.sin_addr);
+  if (connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr))) {
+    close(fd);
+    return -1;
+  }
+  std::string req = "POST " + path +
+                    " HTTP/1.1\r\nHost: x\r\nConnection: close\r\n"
+                    "Content-Length: 0\r\n\r\n";
+  (void)!write(fd, req.data(), req.size());
+  char buf[64] = {};
+  ssize_t n = read(fd, buf, sizeof(buf) - 1);
+  close(fd);
+  return n > 12 ? std::atoi(buf + 9) : -1;
+}
+
+class MetricsAdminGuardTest : public ::testing::TestWithParam<bool> {};
+
+// State-changing /api/v1 calls are unauthenticated, so they are
+// refused from non-loopback addresses unless explicitly allowed.
+TEST_P(MetricsAdminGuardTest, RemoteMutationsGated) {
+  std::string ip = LocalNonLoopbackIp();
+  if (ip.empty()) GTEST_SKIP() << "no non-loopback IPv4 address";
+  bool allow_remote = GetParam();
+  auto peers = std::make_unique<HdPeerRegistry>();
+  MetricsConfig config;
+  config.port = PickFreePort();
+  config.admin_api_remote = allow_remote;
+  MetricsServer* ms =
+      MetricsStart(config, nullptr, peers.get(), {}, nullptr);
+  ASSERT_NE(ms, nullptr);
+  ASSERT_TRUE(WaitForListen(config.port));
+  // /api/v1/relay/init is a POST with no side effects.
+  EXPECT_EQ(PostStatus("127.0.0.1", config.port, "/api/v1/relay/init"),
+            200);
+  EXPECT_EQ(PostStatus(ip, config.port, "/api/v1/relay/init"),
+            allow_remote ? 200 : 403);
+  MetricsStop(ms);
+}
+
+INSTANTIATE_TEST_SUITE_P(RemoteFlag, MetricsAdminGuardTest,
+                         ::testing::Bool());
 
 }  // namespace
 }  // namespace hyper_derp
