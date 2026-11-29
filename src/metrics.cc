@@ -1432,6 +1432,12 @@ MetricsServer* MetricsStart(const MetricsConfig& config,
   // Suppress Crow's internal logging noise.
   ms->app.loglevel(crow::LogLevel::Warning);
 
+  // Crow registers its own SIGINT/SIGTERM handlers by default,
+  // replacing main()'s. A stop signal then only shut down this
+  // HTTP server and the daemon ran on until SIGKILL. Shutdown
+  // is owned by main(), which calls MetricsStop().
+  ms->app.signal_clear();
+
   // TLS setup.
   if (!config.tls_cert.empty() &&
       !config.tls_key.empty()) {

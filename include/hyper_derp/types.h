@@ -309,6 +309,10 @@ struct Worker {
   Ctx* ctx;
   int running;
   int ring_exited;
+  /// Set when WorkerInitRing failed on this worker's thread
+  /// (e.g. a seccomp profile that blocks io_uring). DpRun
+  /// reports it so the daemon exits non-zero.
+  int ring_init_failed;
 
   // io_uring instance.
   struct io_uring ring;

@@ -1,0 +1,129 @@
+"""Unit tests for docker_smoke_test helpers (no Docker needed)."""
+
+import pathlib
+import subprocess
+import sys
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+
+import docker_smoke_test as smoke  # noqa: E402
+
+_STATUS = ('\x1b[1m field          value \x1b[22m\n'
+           '\x1b[1m status       \x1b[22m  ok    \n'
+           '\x1b[1m workers      \x1b[22m  20    \n')
+
+
+class ParseTest(unittest.TestCase):
+  """Tests for the output parsers."""
+
+  def test_parse_table_strips_ansi_and_header(self):
+    self.assertEqual(smoke.parse_table(_STATUS),
+                     {'status': 'ok', 'workers': '20'})
+
+  def test_parse_scale_result_ignores_surrounding_text(self):
+    out = 'connecting...\n{\n  "messages_sent": 5\n}\ntrailer\n'
+    self.assertEqual(smoke.parse_scale_result(out), {'messages_sent': 5})
+
+  def test_parse_scale_result_without_json(self):
+    with self.assertRaises(smoke.SmokeError):
+      smoke.parse_scale_result('connect failed\n')
+
+
+class CheckScaleResultTest(unittest.TestCase):
+  """Tests for check_scale_result."""
+
+  def _ok(self):
+    return {'connect_failed': 0, 'messages_sent': 2000,
+            'messages_recv': 2000}
+
+  def test_clean_run_passes(self):
+    smoke.check_scale_result(self._ok())
+
+  def test_loss_fails(self):
+    r = self._ok()
+    r['messages_recv'] = 1999
+    with self.assertRaises(smoke.SmokeError):
+      smoke.check_scale_result(r)
+
+  def test_connect_failure_fails(self):
+    r = self._ok()
+    r['connect_failed'] = 1
+    with self.assertRaises(smoke.SmokeError):
+      smoke.check_scale_result(r)
+
+  def test_too_few_messages_fails(self):
+    r = self._ok()
+    r['messages_sent'] = r['messages_recv'] = 10
+    with self.assertRaises(smoke.SmokeError):
+      smoke.check_scale_result(r)
+
+
+class WaitForTest(unittest.TestCase):
+  """Tests for wait_for with a fake clock."""
+
+  def setUp(self):
+    self.now = 0.0
+
+  def _clock(self):
+    return self.now
+
+  def _sleep(self, dt):
+    self.now += dt
+
+  def test_returns_first_truthy_value(self):
+    values = iter([None, '', 'ready'])
+    got = smoke.wait_for(lambda: next(values), timeout=10,
+                         clock=self._clock, sleep=self._sleep)
+    self.assertEqual(got, 'ready')
+
+  def test_times_out(self):
+    got = smoke.wait_for(lambda: None, timeout=1, interval=0.25,
+                         clock=self._clock, sleep=self._sleep)
+    self.assertIsNone(got)
+    self.assertGreaterEqual(self.now, 1)
+
+
+class FakeRunner:
+  """Records commands and returns canned output by argv prefix."""
+
+  def __init__(self, responses=None):
+    self.calls = []
+    self.responses = responses or {}
+
+  def __call__(self, cmd, check=True, timeout=120):
+    del check, timeout
+    self.calls.append(cmd)
+    for prefix, stdout in self.responses.items():
+      if tuple(cmd[:len(prefix)]) == prefix:
+        return subprocess.CompletedProcess(cmd, 0, stdout, '')
+    return subprocess.CompletedProcess(cmd, 0, '', '')
+
+
+class ContainerTest(unittest.TestCase):
+  """Tests for Container command construction."""
+
+  def test_lifecycle_commands(self):
+    fake = FakeRunner()
+    with smoke.Container('img:1', 'c1', ['-p', '1:2'], ['--x'],
+                         runner=fake):
+      pass
+    self.assertEqual(fake.calls[0], ['docker', 'rm', '-f', 'c1'])
+    self.assertEqual(fake.calls[1],
+                     ['docker', 'run', '-d', '--name', 'c1', '-p', '1:2',
+                      'img:1', '--x'])
+    self.assertEqual(fake.calls[-1], ['docker', 'rm', '-f', 'c1'])
+
+  def test_state_and_host_port(self):
+    fake = FakeRunner({
+        ('docker', 'inspect'): 'false 1\n',
+        ('docker', 'port'): '127.0.0.1:49153\n',
+    })
+    c = smoke.Container('img', 'c2', runner=fake)
+    self.assertEqual(c.state(), (False, 1))
+    self.assertEqual(c.host_port(9100), 49153)
+    self.assertIn(['docker', 'port', 'c2', '9100/tcp'], fake.calls)
+
+
+if __name__ == '__main__':
+  unittest.main()

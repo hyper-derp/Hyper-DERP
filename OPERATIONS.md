@@ -97,6 +97,10 @@ Then: `systemctl restart hyper-derp`
 See [docs/configuration.md](docs/configuration.md) for
 all options and the YAML config format.
 
+### Docker
+
+The container image needs a seccomp profile that allows io_uring, `--network host` for wireguard mode, and root plus `NET_ADMIN`/`BPF` for XDP. The host sysctls below still apply, because they aren't namespaced. See [docs/packaging.md](docs/packaging.md).
+
 ### Metrics
 
 Prometheus scrape config:

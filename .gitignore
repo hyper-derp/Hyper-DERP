@@ -55,3 +55,6 @@ scripts/
 site/node_modules/
 site/.docusaurus/
 site/build/
+
+# Python
+__pycache__/

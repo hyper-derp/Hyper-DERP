@@ -92,6 +92,19 @@ journalctl -u hyper-derp -f                  # tail the logs
 hdcli                                        # drop into the operator REPL
 ```
 
+### Docker
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/hyper-derp/Hyper-DERP/v0.2.x/dist/docker/seccomp.json
+docker run -d --name hyper-derp --restart unless-stopped \
+  --security-opt seccomp=./seccomp.json \
+  -p 3340:3340 -p 127.0.0.1:9100:9100 \
+  ghcr.io/hyper-derp/hyper-derp:latest
+docker exec -it hyper-derp hdcli
+```
+
+`seccomp.json` is Docker's default profile plus the io_uring syscalls, which the stock profile blocks. TLS, wireguard mode and XDP are covered in [docs/packaging.md](docs/packaging.md).
+
 To build from source instead of using the apt repo, see [Building](#building) below.
 
 ## Configuration

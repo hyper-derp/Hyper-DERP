@@ -23,6 +23,45 @@ jobs:
       - name: Run cpplint
         run: cpplint --recursive src/ include/ tools/ tests/
 
+      - name: Python tool tests
+        run: |
+          pip install --break-system-packages flake8
+          flake8 --indent-size 2 tools/gen_seccomp_profile.py \
+            tools/docker_smoke_test.py tools/test_*.py
+          python3 -m unittest discover -s tools -p 'test_*.py'
+
+  # Build the container image and smoke-test it on PRs, on both
+  # arches (native runners), so a broken Dockerfile shows up
+  # before a release tag does rather than in release.yml.
+  docker:
+    name: Container image (${{ matrix.arch }})
+    if: github.event_name == 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          tags: hyper-derp:smoke
+          load: true
+          cache-from: type=gha,scope=image-${{ matrix.arch }}
+          cache-to: type=gha,scope=image-pr-${{ matrix.arch }},mode=max
+
+      - name: Smoke test
+        run: python3 tools/docker_smoke_test.py hyper-derp:smoke
+
   test:
     name: Test
     if: >

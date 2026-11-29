@@ -8,6 +8,11 @@ permissions:
   contents: write
   # Needed by `gh release create --discussion-category`.
   discussions: write
+  # Push the container image to ghcr.io.
+  packages: write
+
+env:
+  IMAGE: ghcr.io/hyper-derp/hyper-derp
 
 concurrency:
   group: release
@@ -141,9 +146,124 @@ jobs:
           name: deb-arm64
           path: build-arm64/hyper-derp_*.deb
 
+  # Container image. Each arch builds natively (no QEMU: a C++23
+  # build under emulation takes the better part of an hour), pushes
+  # an untagged image by digest, and docker-merge stitches the
+  # digests into one multi-arch manifest under the release tags.
+  docker-build:
+    name: Image (${{ matrix.arch }})
+    needs: [verify-branch]
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Build into the local daemon first so the smoke test runs
+      # against exactly what gets pushed; the push step below is
+      # a cache hit.
+      - name: Build for smoke test
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          build-args: VERSION=${{ github.ref_name }}
+          tags: hyper-derp:smoke
+          load: true
+          cache-from: type=gha,scope=image-${{ matrix.arch }}
+          cache-to: type=gha,scope=image-${{ matrix.arch }},mode=max
+
+      - name: Smoke test
+        run: python3 tools/docker_smoke_test.py hyper-derp:smoke
+
+      - name: Push by digest
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          build-args: VERSION=${{ github.ref_name }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=image-${{ matrix.arch }}
+          provenance: mode=max
+          sbom: true
+
+      - name: Export digest
+        run: |
+          mkdir -p /tmp/digests
+          digest="${{ steps.build.outputs.digest }}"
+          touch "/tmp/digests/${digest#sha256:}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ matrix.arch }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  docker-merge:
+    name: Image (multi-arch manifest)
+    needs: [docker-build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: /tmp/digests
+          pattern: digest-*
+          merge-multiple: true
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # v0.2.2 -> :0.2.2, :0.2, :latest. Pre-release tags
+      # (v0.3.0-rc1) get only their exact version; semver
+      # patterns skip :latest and :major.minor for them.
+      - name: Image tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+
+      - name: Create manifest list and push
+        working-directory: /tmp/digests
+        run: |
+          docker buildx imagetools create \
+            $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
+            $(printf '${{ env.IMAGE }}@sha256:%s ' *)
+
+      - name: Inspect
+        run: |
+          docker buildx imagetools inspect \
+            "${{ env.IMAGE }}:${{ steps.meta.outputs.version }}"
+
   publish:
     name: Publish Release
-    needs: [build-amd64, build-arm64]
+    # Wait for the image too, so the release notes never point at
+    # an image tag that failed to publish.
+    needs: [build-amd64, build-arm64, docker-merge]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

@@ -2266,8 +2266,20 @@ static void* WorkerRun(void* arg) {
   // the submitter.
   if (WorkerInitRing(w) < 0) {
     spdlog::error("worker {} ring init failed", w->id);
+    __atomic_store_n(&w->ring_init_failed, 1,
+                     __ATOMIC_RELEASE);
     __atomic_store_n(&w->ring_exited, 1,
                      __ATOMIC_RELEASE);
+    // A dead worker black-holes every peer that hashes to
+    // its shard, so take the whole data plane down instead
+    // of running degraded. Workers re-check `running` at
+    // least every 1 ms; the eventfd kick makes it immediate.
+    Ctx* ctx = w->ctx;
+    for (int i = 0; i < ctx->num_workers; i++) {
+      __atomic_store_n(&ctx->workers[i]->running, 0,
+                       __ATOMIC_RELEASE);
+      SignalEventfd(ctx->workers[i]->event_fd);
+    }
     return nullptr;
   }
 
@@ -2781,10 +2793,15 @@ int DpRun(Ctx* ctx) {
     }
   }
 
+  int rc = 0;
   for (int i = 0; i < ctx->num_workers; i++) {
     pthread_join(ctx->workers[i]->thread, nullptr);
+    if (__atomic_load_n(&ctx->workers[i]->ring_init_failed,
+                        __ATOMIC_ACQUIRE)) {
+      rc = -1;
+    }
   }
-  return 0;
+  return rc;
 }
 
 void DpDestroy(Ctx* ctx) {
