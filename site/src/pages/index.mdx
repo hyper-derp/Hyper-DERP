@@ -69,7 +69,17 @@ HD on 8 vCPUs outperforms derper on 16. Across the board, HD matches derper's th
 
 ## Get Started
 
-Install from APT (Debian/Ubuntu, amd64 + arm64):
+New here? The **[getting started guide](/docs/getting-started/)** takes you from a fresh server to a working relay. Everything after the install happens in the built-in [web UI](/docs/web-ui/).
+
+With Docker (amd64 + arm64):
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/hyper-derp/Hyper-DERP/v0.3.x/dist/docker/docker-compose.yaml
+curl -fsSLO https://raw.githubusercontent.com/hyper-derp/Hyper-DERP/v0.3.x/dist/docker/seccomp.json
+docker compose up -d
+```
+
+Or install from APT (Debian/Ubuntu, amd64 + arm64):
 
 ```bash
 curl -fsSL https://hyper-derp.dev/repo/key.gpg | \
@@ -85,4 +95,4 @@ sudo apt update && sudo apt install hyper-derp
 
 Or [build from source](/docs/install/#build-from-source). Then point your DERP map at the new relay (for Tailscale/Headscale) -- or follow the [WireGuard relay quickstart](/docs/wireguard-relay/) (for stock `wg-quick` setups).
 
-[Installation guide](/docs/install/) | [Configuration](/docs/configuration/) | [WireGuard relay](/docs/wireguard-relay/) | [Source on GitHub](https://github.com/hyper-derp/Hyper-DERP)
+[Getting started](/docs/getting-started/) | [Web UI](/docs/web-ui/) | [Installation guide](/docs/install/) | [Configuration](/docs/configuration/) | [WireGuard relay](/docs/wireguard-relay/) | [Source on GitHub](https://github.com/hyper-derp/Hyper-DERP)
