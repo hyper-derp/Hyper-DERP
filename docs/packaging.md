@@ -1,12 +1,14 @@
 # Container Image
 
-`ghcr.io/hyper-derp/hyper-derp` is a multi-arch (`linux/amd64`, `linux/arm64`) image published by `.github/workflows/release.yml` on every release tag. It is built from the top-level `Dockerfile` and carries the same binaries as the `.deb`: `hyper-derp`, `hdcli` + `einheit`, `hdctl`, `hdwg`, the test/bench clients and `/usr/lib/hyper-derp/wg_relay.bpf.o`.
+`ghcr.io/hyper-derp/hyper-derp` is a multi-arch (`linux/amd64`, `linux/arm64`) image published by `.github/workflows/release.yml` on every release tag. The same manifest is pushed to Docker Hub as `kruskowski/hyper-derp` (`docker pull kruskowski/hyper-derp:0.2.2`), so either name works in every example below. It is built from the top-level `Dockerfile` and carries the same binaries as the `.deb`: `hyper-derp`, `hdcli` + `einheit`, `hdctl`, `hdwg`, the test/bench clients and `/usr/lib/hyper-derp/wg_relay.bpf.o`.
 
 | Tag | Meaning |
 |-----|---------|
 | `:0.2.2` | Exact release |
 | `:0.2` | Latest patch of a minor series |
 | `:latest` | Latest non-prerelease |
+
+Docker Hub publishing is enabled by the `DOCKERHUB_TOKEN` repository secret and the `DOCKERHUB_USERNAME` repository variable. If either is unset the release publishes to ghcr.io only.
 
 Each image carries an SBOM and a build provenance attestation (`docker buildx imagetools inspect ghcr.io/hyper-derp/hyper-derp:0.2.2 --format '{{json .SBOM}}'`).
 
