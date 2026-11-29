@@ -83,6 +83,40 @@ class WebHelpersTest(unittest.TestCase):
       smoke.web_status('http://h:1', 'pw', opener=Opener())
 
 
+class WebStatusWhenUpTest(unittest.TestCase):
+  """Tests for web_status_when_up."""
+
+  def test_retries_until_up(self):
+    calls = []
+
+    def fake(base, password):
+      calls.append(base)
+      if len(calls) < 3:
+        raise smoke.SmokeError('connection refused')
+      return {'mode': 'derp'}
+
+    orig = smoke.web_status
+    smoke.web_status = fake
+    try:
+      self.assertEqual(smoke.web_status_when_up('http://h', 'pw'),
+                       {'mode': 'derp'})
+    finally:
+      smoke.web_status = orig
+    self.assertEqual(len(calls), 3)
+
+  def test_gives_up_with_last_error(self):
+    def fake(base, password):
+      raise smoke.SmokeError('still down')
+
+    orig = smoke.web_status
+    smoke.web_status = fake
+    try:
+      with self.assertRaisesRegex(smoke.SmokeError, 'still down'):
+        smoke.web_status_when_up('http://h', 'pw', timeout=0)
+    finally:
+      smoke.web_status = orig
+
+
 class CheckScaleResultTest(unittest.TestCase):
   """Tests for check_scale_result."""
 

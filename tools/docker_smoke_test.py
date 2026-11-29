@@ -182,6 +182,23 @@ def web_status(base, password, opener=None):
   return status
 
 
+def web_status_when_up(base, password, timeout=20):
+  """web_status, retried until the UI answers or `timeout` ends."""
+  last = []
+
+  def attempt():
+    try:
+      return web_status(base, password)
+    except SmokeError as e:
+      last[:] = [e]
+      return None
+
+  status = wait_for(attempt, timeout=timeout, interval=0.5)
+  if status is None:
+    raise last[0] if last else SmokeError(f'web UI at {base} timed out')
+  return status
+
+
 def http_ok(url):
   """Returns the body if url answers 200, else None."""
   try:
@@ -224,8 +241,8 @@ def test_derp_mode(image, seccomp):
     if status.get('status') != 'ok':
       raise SmokeError(f'hdcli show status: {status}')
 
-    web = web_status(f'http://127.0.0.1:{c.host_port(8080)}',
-                     _WEB_PASSWORD)
+    web = web_status_when_up(f'http://127.0.0.1:{c.host_port(8080)}',
+                             _WEB_PASSWORD)
     if web.get('mode') != 'derp':
       raise SmokeError(f'web UI status: {web}')
 
@@ -271,8 +288,8 @@ def test_wireguard_mode(image, seccomp):
       if not password:
         raise SmokeError('no generated web UI password in logs:\n' +
                          c.logs())
-      web = web_status(f'http://127.0.0.1:{c.host_port(8080)}',
-                       password)
+      web = web_status_when_up(f'http://127.0.0.1:{c.host_port(8080)}',
+                               password)
       if web.get('mode') != 'wireguard':
         raise SmokeError(f'web UI status: {web}')
 
