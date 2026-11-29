@@ -119,7 +119,7 @@ docker build --build-arg BUILD_TYPE=RelWithDebInfo -t hyper-derp:dbg .   # unstr
 tools/docker_smoke_test.py hyper-derp:dev
 ```
 
-`tools/docker_smoke_test.py` is what CI runs on every PR (amd64) and on both architectures before a release image is pushed. It checks that the daemon fails fast under the stock seccomp profile, that DERP mode serves `/health`, answers `hdcli`, relays traffic without loss and stops cleanly on `docker stop`, and that `mode: wireguard` starts.
+`tools/docker_smoke_test.py` is what CI runs on both architectures on every PR, and again before a release image is pushed. It checks that the daemon fails fast under the stock seccomp profile, that DERP mode serves `/health`, answers `hdcli`, relays traffic without loss and stops cleanly on `docker stop`, and that `mode: wireguard` starts.
 
 ## Not covered
 

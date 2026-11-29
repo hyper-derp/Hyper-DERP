@@ -30,13 +30,21 @@ jobs:
             tools/docker_smoke_test.py tools/test_*.py
           python3 -m unittest discover -s tools -p 'test_*.py'
 
-  # Build the container image and smoke-test it on PRs, so a
-  # broken Dockerfile shows up before a release tag does. amd64
-  # only; release.yml covers arm64 natively.
+  # Build the container image and smoke-test it on PRs, on both
+  # arches (native runners), so a broken Dockerfile shows up
+  # before a release tag does rather than in release.yml.
   docker:
-    name: Container image
+    name: Container image (${{ matrix.arch }})
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
 
@@ -48,8 +56,8 @@ jobs:
           context: .
           tags: hyper-derp:smoke
           load: true
-          cache-from: type=gha,scope=image-amd64
-          cache-to: type=gha,scope=image-pr-amd64,mode=max
+          cache-from: type=gha,scope=image-${{ matrix.arch }}
+          cache-to: type=gha,scope=image-pr-${{ matrix.arch }},mode=max
 
       - name: Smoke test
         run: python3 tools/docker_smoke_test.py hyper-derp:smoke
