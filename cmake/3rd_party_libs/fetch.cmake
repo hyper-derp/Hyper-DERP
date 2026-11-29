@@ -11,6 +11,16 @@ find_package(CLI11 REQUIRED)
 
 include(FetchContent)
 
+# CMake 4 removed compatibility with cmake_minimum_required() < 3.5,
+# and msgpack-cxx cpp-6.1.1 (pinned to match einheit-cli's wire
+# format, so it can't simply be bumped) still declares an older
+# minimum. Let fetched sub-projects configure under 3.5 policies.
+# This only applies to projects that declare less than 3.5; it is
+# a no-op on CMake 3.x.
+if(NOT DEFINED CMAKE_POLICY_VERSION_MINIMUM)
+  set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+endif()
+
 # spdlog — statically linked with bundled fmt to avoid
 # distro soname mismatches (Ubuntu vs Debian).
 set(SPDLOG_FMT_EXTERNAL OFF CACHE BOOL "" FORCE)

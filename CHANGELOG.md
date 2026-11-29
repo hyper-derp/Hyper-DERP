@@ -15,6 +15,7 @@ this file. Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 - **SIGTERM/SIGINT were ignored whenever `metrics.port` was set**. Crow's default signal handling replaced the daemon's handlers, so a stop signal only shut down the metrics HTTP server and the relay kept running until SIGKILL (`systemctl stop` waited out `TimeoutStopSec`, and `docker stop` hit its 10 s kill). `MetricsStart` now calls `signal_clear()` and leaves shutdown to `main()`.
 - **The daemon exited 0 when workers couldn't create their io_uring rings**. A worker whose `io_uring_setup` failed (seccomp, `kernel.io_uring_disabled`, memlock) logged `ring init failed` and returned. If every worker failed, the daemon drained and exited 0, which `Restart=on-failure` treats as a clean stop. If only some failed, it kept serving with dead shards that black-holed their peers. Any ring init failure now stops all workers, `DpRun` returns -1, and the daemon exits non-zero.
+- **Builds with CMake 4**. CMake 4 rejects `cmake_minimum_required()` below 3.5, which msgpack-cxx cpp-6.1.1 still declares, and GitHub's runner images now ship CMake 4. `fetch.cmake` sets `CMAKE_POLICY_VERSION_MINIMUM=3.5` for fetched sub-projects. msgpack stays pinned to match einheit-cli's wire format.
 - **BPF objects build natively on arm64**. `cmake/bpf.cmake` hardcoded `-I/usr/include/x86_64-linux-gnu`, which only worked on x86 hosts (including the arm64 cross-compile). It now uses the target's multiarch include dir.
 
 ### Added — wg-relay diagnostic surface
