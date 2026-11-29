@@ -19,6 +19,8 @@ permissions:
   discussions: write
   # Push the container image to ghcr.io.
   packages: write
+  # Dispatch pages.yml to rebuild the apt repo.
+  actions: write
 
 env:
   IMAGE: ghcr.io/hyper-derp/hyper-derp
@@ -339,5 +341,15 @@ jobs:
               --discussion-category Announcements \
               hyper-derp_*.deb
           fi
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # A release created with GITHUB_TOKEN does not fire the
+      # `release` trigger of other workflows, so the apt repo
+      # (built by pages.yml from all release .debs) has to be
+      # rebuilt explicitly. workflow_dispatch is exempt from that
+      # rule.
+      - name: Rebuild apt repo and site
+        run: gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref master
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
