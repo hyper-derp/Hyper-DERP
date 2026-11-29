@@ -20,7 +20,9 @@ int DpInit(Ctx* ctx, int num_workers);
 /// @brief Starts all worker threads and blocks until they
 ///   exit.
 /// @param ctx Initialized context.
-/// @returns 0 on success, -1 if thread creation fails.
+/// @returns 0 on success, -1 if thread creation fails or
+///   any worker could not set up its io_uring ring (in
+///   which case all workers are stopped).
 int DpRun(Ctx* ctx);
 
 /// @brief Tears down the data plane, freeing all resources.
