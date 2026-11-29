@@ -137,6 +137,42 @@ function relayHost() {
   return (S.status && S.status.public_host) || location.hostname;
 }
 
+// -- Theme ---------------------------------------------------
+
+// "dark"/"light" are pinned, "auto" follows the OS. Stored per
+// browser; dark is the default, like hyper-derp.dev.
+const THEMES = ['dark', 'light', 'auto'];
+const THEME_LABEL = {auto: 'Auto', dark: 'Dark', light: 'Light'};
+
+function currentTheme() {
+  try {
+    const t = localStorage.getItem('hd-theme');
+    return THEMES.includes(t) ? t : 'dark';
+  } catch {
+    return 'dark';
+  }
+}
+
+function applyTheme(t) {
+  if (t === 'auto') delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = t;
+}
+
+function themeButton() {
+  const b = el('button', {class: 'theme', type: 'button',
+    title: 'Colour theme'}, 'Theme: ' + THEME_LABEL[currentTheme()]);
+  b.addEventListener('click', () => {
+    const next = THEMES[(THEMES.indexOf(currentTheme()) + 1) %
+      THEMES.length];
+    try { localStorage.setItem('hd-theme', next); } catch { /* private */ }
+    applyTheme(next);
+    b.textContent = 'Theme: ' + THEME_LABEL[next];
+  });
+  return b;
+}
+
+applyTheme(currentTheme());
+
 // -- Login ---------------------------------------------------
 
 function renderLogin(message) {
@@ -157,7 +193,8 @@ function renderLogin(message) {
       pw.select();
     }
   })},
-  el('h1', {}, el('img', {src: 'favicon.svg', alt: ''}), 'Hyper-DERP'),
+  el('div', {class: 'logo-plate'},
+    el('img', {src: 'logo.svg', alt: 'Hyper-DERP'})),
   el('p', {class: 'muted'}, 'Sign in to manage this relay.'),
   err,
   el('label', {for: 'pw'}, 'Password', pw),
@@ -165,7 +202,8 @@ function renderLogin(message) {
     'First start? The initial password is printed in the relay\u2019s ',
     'log (look for \u201cweb ui: initial password\u201d).'),
   el('button', {class: 'primary', type: 'submit'}, 'Sign in'));
-  app.replaceChildren(el('div', {class: 'login'}, form));
+  app.replaceChildren(el('div', {class: 'login-wrap'},
+    el('div', {class: 'login'}, form)));
   pw.focus();
 }
 
@@ -194,12 +232,13 @@ function shell(content) {
     el('a', {href, class: cur === href ? 'active' : null}, name)));
   const st = S.status || {};
   const header = el('header', {class: 'top'},
-    el('div', {class: 'brand'},
-      el('img', {src: 'favicon.svg', alt: ''}), 'Hyper-DERP'),
+    el('a', {class: 'brand', href: '#/overview', title: 'Overview'},
+      el('img', {src: 'logo.svg', alt: 'Hyper-DERP'})),
     nav,
     el('div', {class: 'spacer'}),
-    el('span', {class: 'muted hide-sm'},
-      st.hostname ? `${st.hostname} \u00b7 v${st.version}` : ''));
+    el('span', {class: 'host hide-sm'},
+      st.hostname ? `${st.hostname} \u00b7 v${st.version}` : ''),
+    themeButton());
   const main = el('main', {}, content);
   document.getElementById('app').replaceChildren(header, main);
   return main;
