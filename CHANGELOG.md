@@ -3,7 +3,19 @@
 All notable changes to this project will be documented in
 this file. Format based on [Keep a Changelog](https://keepachangelog.com/).
 
-## [0.2.2] - unreleased
+## [0.2.2] - 2026-11-29
+
+### Added — container image
+
+- **`ghcr.io/hyper-derp/hyper-derp`** multi-arch image (`linux/amd64`, `linux/arm64`), built from the new top-level `Dockerfile` and published by the release workflow on every tag as `:<version>`, `:<major>.<minor>` and `:latest`. Debian 13 slim runtime, runs as an unprivileged user (uid 10001), and ships the daemon, `hdcli`/`einheit`, `hdctl`, `hdwg` and the XDP objects. The default config at `/etc/hyper-derp/hyper-derp.yaml` runs DERP on 3340 with metrics on 9100 and the einheit channel enabled, so `docker exec -it hyper-derp hdcli` works out of the box. Run instructions and host requirements are in `docs/packaging.md`; a compose file is at `dist/docker/docker-compose.yaml`.
+- **`dist/docker/seccomp.json`**. Docker's stock seccomp profile blocks io_uring, so the image ships Docker's default profile (moby/profiles `seccomp/v0.3.0`) plus `io_uring_setup`/`io_uring_enter`/`io_uring_register` and nothing else. It is regenerated with `tools/gen_seccomp_profile.py`.
+- **`tools/docker_smoke_test.py`**. It runs the image under both seccomp profiles and checks `/health`, `hdcli`, a zero-loss `derp-scale-test` run, clean `docker stop`, and `mode: wireguard` startup. CI runs it on PRs (amd64), and the release workflow runs it on both architectures before pushing.
+
+### Fixed
+
+- **SIGTERM/SIGINT were ignored whenever `metrics.port` was set**. Crow's default signal handling replaced the daemon's handlers, so a stop signal only shut down the metrics HTTP server and the relay kept running until SIGKILL (`systemctl stop` waited out `TimeoutStopSec`, and `docker stop` hit its 10 s kill). `MetricsStart` now calls `signal_clear()` and leaves shutdown to `main()`.
+- **The daemon exited 0 when workers couldn't create their io_uring rings**. A worker whose `io_uring_setup` failed (seccomp, `kernel.io_uring_disabled`, memlock) logged `ring init failed` and returned. If every worker failed, the daemon drained and exited 0, which `Restart=on-failure` treats as a clean stop. If only some failed, it kept serving with dead shards that black-holed their peers. Any ring init failure now stops all workers, `DpRun` returns -1, and the daemon exits non-zero.
+- **BPF objects build natively on arm64**. `cmake/bpf.cmake` hardcoded `-I/usr/include/x86_64-linux-gnu`, which only worked on x86 hosts (including the arm64 cross-compile). It now uses the target's multiarch include dir.
 
 ### Added — wg-relay diagnostic surface
 
@@ -25,7 +37,7 @@ The iter-1 invariant ("each peer is in at most one link") stands per the relay's
 
 Note for cloud operators: gVNIC (Google) and vmxnet3 (VMware) do not advertise `XDP_DRV` mode on stock kernels through 6.12 — the daemon will fail attach with `reason=Operation not supported` under the default `--xdp-mode=drv`. Pass `--xdp-mode=auto` (or `=skb`) to opt into the generic-mode fallback explicitly.
 
-## [0.2.1] - unreleased
+## [0.2.1] - not released separately (shipped in 0.2.2)
 
 ### Added — wg-relay hardening
 
