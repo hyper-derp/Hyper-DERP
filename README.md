@@ -103,7 +103,7 @@ docker run -d --name hyper-derp --restart unless-stopped \
 docker exec -it hyper-derp hdcli
 ```
 
-`seccomp.json` is Docker's default profile plus the io_uring syscalls, which the stock profile blocks. TLS, wireguard mode and XDP are covered in [docs/packaging.md](docs/packaging.md).
+Also on Docker Hub as `kruskowski/hyper-derp`. `seccomp.json` is Docker's default profile plus the io_uring syscalls, which the stock profile blocks. TLS, wireguard mode and XDP are covered in [docs/packaging.md](docs/packaging.md).
 
 To build from source instead of using the apt repo, see [Building](#building) below.
 
