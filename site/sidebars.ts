@@ -7,6 +7,8 @@ const sidebars: SidebarsConfig = {
       type: 'category',
       label: 'Getting Started',
       items: [
+        'getting-started',
+        'web-ui',
         'install',
         'configuration',
         'operations',
