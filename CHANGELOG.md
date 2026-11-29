@@ -3,6 +3,12 @@
 All notable changes to this project will be documented in
 this file. Format based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+
+### Changed
+
+- **Web UI branding.** The UI uses the Hyper-DERP logo (header, login, favicon) and the project palette from `graphics/colors.md`: dark by default like hyper-derp.dev, blue headings, magenta and yellow accents. There is a Dark / Light / Auto theme switch in the header, saved per browser, and the header stays a dark brand bar in the light theme so the wordmark keeps its contrast.
+
 ## [0.3.0] - 2026-11-29
 
 ### Added — web UI

@@ -58,7 +58,7 @@ target_include_directories(libderp_obj PUBLIC
   ${ZMQ_INCLUDE_DIR}
 )
 # Web UI static files, embedded into web_ui.cc at build time.
-set(WEB_UI_FILES index.html app.js style.css favicon.svg)
+set(WEB_UI_FILES index.html app.js style.css favicon.svg logo.svg)
 set(WEB_UI_SRC_DIR ${PROJECT_SOURCE_DIR}/ui)
 set(WEB_UI_ASSETS_H ${CMAKE_BINARY_DIR}/generated/web_ui_assets.h)
 list(TRANSFORM WEB_UI_FILES PREPEND ${WEB_UI_SRC_DIR}/

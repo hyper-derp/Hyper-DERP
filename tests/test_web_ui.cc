@@ -234,6 +234,9 @@ TEST_F(WebUiTest, ServesAssetsWithTypes) {
   EXPECT_NE(js.body.find("'use strict'"), std::string::npos);
   EXPECT_EQ(Request(port_, "GET", "/style.css").status, 200);
   EXPECT_EQ(Request(port_, "GET", "/favicon.svg").status, 200);
+  auto logo = Request(port_, "GET", "/logo.svg");
+  EXPECT_EQ(logo.status, 200);
+  EXPECT_EQ(logo.headers["content-type"], "image/svg+xml");
   EXPECT_EQ(Request(port_, "GET", "/nope.js").status, 404);
   EXPECT_EQ(Request(port_, "GET", "/../etc/passwd").status, 404);
 }
